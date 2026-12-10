@@ -491,6 +491,13 @@ pub struct Settings {
     /// where a closed ZapFast always stays in the Dock, whether it has a
     /// menu-bar item.
     pub keep_running_in_background: bool,
+    /// Run the local MCP server other programs can talk to. Off by default;
+    /// its token is made the first time it is turned on.
+    pub mcp_enabled: bool,
+    /// Port the local MCP server listens on.
+    pub mcp_port: u16,
+    /// Token the local MCP server checks; `None` until it is first enabled.
+    pub mcp_token: Option<String>,
     /// Desktop notifications while away from the chat.
     pub notifications: bool,
     /// Notifications name the chat and sender and show the message. Off,
@@ -708,6 +715,9 @@ impl Default for Settings {
             reaction_emoji: Vec::new(),
             giphy_key: String::new(),
             keep_running_in_background: true,
+            mcp_enabled: false,
+            mcp_port: 8971,
+            mcp_token: None,
             notifications: true,
             notification_content: true,
             message_sound: NotificationSound::Receive,
@@ -1241,6 +1251,29 @@ mod tests {
         assert_eq!(parsed.window_x, None);
         assert_eq!(parsed.window_y, None);
         assert!(!parsed.window_maximized);
+    }
+
+    /// The local MCP server is off unless it is enabled, and its choices
+    /// survive a save and load.
+    #[test]
+    fn settings_without_mcp_fields_load_with_defaults() {
+        let older: Settings = serde_json::from_str(r#"{"theme":"light"}"#).unwrap();
+        assert!(!older.mcp_enabled);
+        assert_eq!(older.mcp_port, 8971);
+        assert_eq!(older.mcp_token, None);
+
+        let chosen = Settings {
+            mcp_enabled: true,
+            mcp_port: 8972,
+            mcp_token: Some("secret".into()),
+            ..Settings::default()
+        };
+        let again: Settings =
+            serde_json::from_str(&serde_json::to_string(&chosen).unwrap()).unwrap();
+        assert_eq!(
+            (again.mcp_enabled, again.mcp_port, again.mcp_token),
+            (true, 8972, Some("secret".to_string()))
+        );
     }
 
     #[test]
