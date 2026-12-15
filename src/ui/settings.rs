@@ -371,6 +371,13 @@ fn theme_status(locale: Locale, status: fastframe_theme::Status) -> Text {
     }
 }
 
+/// The client configuration a user pastes to reach the local MCP server.
+fn mcp_client_snippet(port: u16, token: &str) -> String {
+    format!(
+        "{{\n  \"mcpServers\": {{\n    \"zapfast\": {{\n      \"type\": \"streamable-http\",\n      \"url\": \"http://127.0.0.1:{port}/mcp\",\n      \"headers\": {{ \"Authorization\": \"Bearer {token}\" }}\n    }}\n  }}\n}}"
+    )
+}
+
 /// Every settings section, in page order, with the rows this setup offers.
 fn sections(app: &App) -> Vec<Section> {
     let locale = app.locale;
@@ -961,6 +968,113 @@ fn sections(app: &App) -> Vec<Section> {
         |ui, app| about(app, ui),
     );
 
+    let mcp_on = app.settings.mcp_enabled;
+    let mut mcp = Section::new(translated(locale, "Local MCP server"));
+    mcp.toggle(
+        translated(locale, "Local MCP server"),
+        translated(
+            locale,
+            "Off by default. On, another program on this computer can read and send your chats over a local connection.",
+        ),
+        |settings| &mut settings.mcp_enabled,
+    );
+    mcp.row(
+        translated(locale, "Port"),
+        translated(
+            locale,
+            "The local connection's port, on this computer only.",
+        ),
+        move |ui, app| {
+            ui.add_enabled_ui(mcp_on, |ui| {
+                let id = egui::Id::unique("settings-mcp-port-draft");
+                let mut draft = ui
+                    .data(|data| data.get_temp::<String>(id))
+                    .unwrap_or_else(|| app.settings.mcp_port.to_string());
+                let response = ui.add(
+                    egui::TextEdit::singleline(&mut draft)
+                        .font(theme::regular(13.0))
+                        .text_color(palette.text)
+                        .desired_width(120.0),
+                );
+                if response.lost_focus() {
+                    if let Ok(port) = draft.trim().parse::<u16>() {
+                        if port != app.settings.mcp_port {
+                            app.settings.mcp_port = port;
+                            app.actions.push(Action::SettingsChanged);
+                        }
+                    }
+                    ui.data_mut(|data| data.remove::<String>(id));
+                } else if response.has_focus() {
+                    ui.data_mut(|data| data.insert_temp(id, draft));
+                }
+            });
+        },
+    );
+    mcp.row(
+        translated(locale, "Token"),
+        translated(locale, "A connection needs this token. Keep it secret."),
+        move |ui, app| {
+            ui.add_enabled_ui(mcp_on, |ui| {
+                let shown = app
+                    .settings
+                    .mcp_token
+                    .clone()
+                    .unwrap_or_else(|| "None yet".to_owned());
+                ui.label(
+                    egui::RichText::new(shown)
+                        .family(egui::FontFamily::Monospace)
+                        .color(palette.text),
+                );
+                if theme::pill_button(
+                    ui,
+                    &app.palette,
+                    &crate::i18n::gettext(app.locale, "Regenerate"),
+                    false,
+                )
+                .clicked()
+                {
+                    app.settings.mcp_token = Some(crate::mcp::generate_token());
+                    app.actions.push(Action::SettingsChanged);
+                }
+                if theme::pill_button(
+                    ui,
+                    &app.palette,
+                    &crate::i18n::gettext(app.locale, "Copy"),
+                    false,
+                )
+                .clicked()
+                {
+                    if let Some(token) = &app.settings.mcp_token {
+                        ui.ctx().copy_text(token.clone());
+                    }
+                }
+            });
+        },
+    );
+    mcp.row(
+        translated(locale, "Client config"),
+        translated(
+            locale,
+            "Paste this into your MCP client's settings, then restart the client.",
+        ),
+        move |ui, app| {
+            ui.add_enabled_ui(mcp_on, |ui| {
+                if theme::pill_button(
+                    ui,
+                    &app.palette,
+                    &crate::i18n::gettext(app.locale, "Copy config"),
+                    false,
+                )
+                .clicked()
+                {
+                    let token = app.settings.mcp_token.as_deref().unwrap_or_default();
+                    ui.ctx()
+                        .copy_text(mcp_client_snippet(app.settings.mcp_port, token));
+                }
+            });
+        },
+    );
+
     vec![
         appearance,
         chats,
@@ -968,6 +1082,7 @@ fn sections(app: &App) -> Vec<Section> {
         devices,
         privacy,
         system,
+        mcp,
         account_section,
         files,
         about_section,
