@@ -101,6 +101,12 @@ async-channel = "2.5"
 # included through the Tokio transport at these versions.
 tokio-websockets = { version = "0.13.3", default-features = false, features = ["client"] }
 http = "1"
+# The local MCP server (AGENTS.md Product boundaries: automation is supported,
+# opt-in and off by default) speaks the Model Context Protocol over loopback
+# HTTP; axum serves it and tokio-util gives its shutdown token.
+rmcp = { version = "3.14", features = ["transport-streamable-http-server"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+tokio-util = { version = "0.7", features = ["rt"] }
 # Encodes HTTP proxy credentials. Already included through several crates.
 base64 = "0.23"
 # SQLCipher encrypts the archive; the device store shares the same library.
@@ -369,6 +375,8 @@ winresource = "0.1"
 env_logger = { version = "0.11", default-features = false }
 # Creates small APNGs in sticker-import tests. Already included through image.
 png = "0.18"
+# The MCP client the server tests drive through the real HTTP transport.
+rmcp = { version = "3.14", features = ["client", "transport-streamable-http-client-reqwest"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 # Finds and triggers application menu items in the menu test.

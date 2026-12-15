@@ -1,11 +1,30 @@
-//! The bridge between the MCP server and the worker.
+//! The MCP server and the bridge between it and the worker.
 //!
 //! The server queues a call with [`Bridge::submit`] and the window takes the
-//! queued calls with [`Bridge::drain`], answering each on its own channel.
+//! queued calls with [`Bridge::drain`], answering each on its own channel. A
+//! client reaches the server over loopback with the token.
 
+use rmcp::{
+    ServiceExt,
+    model::{CallToolRequestParams, ClientConfig, ContentBlock},
+    transport::{
+        StreamableHttpClientTransport, streamable_http_client::StreamableHttpClientTransportConfig,
+    },
+};
 use serde_json::json;
 use tokio::sync::oneshot;
-use zapfast::mcp::{Bridge, McpCall, McpTool};
+use zapfast::mcp::{Bridge, Handle, McpCall, McpServer, McpTool};
+
+const TOKEN: &str = "test-token";
+
+/// Installs the crypto provider reqwest's rustls needs outside the app.
+fn crypto_provider() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
+fn start(bridge: Bridge) -> Handle {
+    McpServer::start(bridge, 0, TOKEN.to_owned()).expect("the server starts")
+}
 
 #[tokio::test]
 async fn submit_then_drain_returns_call_with_reply_channel() {
@@ -21,4 +40,85 @@ async fn submit_then_drain_returns_call_with_reply_channel() {
     assert!(matches!(call.tool, McpTool::ListChats));
     sender.send(Ok(json!([]))).unwrap();
     assert_eq!(reply.await.unwrap(), Ok(json!([])));
+}
+
+#[tokio::test]
+async fn wrong_token_is_401() {
+    crypto_provider();
+    let handle = start(Bridge::default());
+    let response = reqwest::Client::new()
+        .post(format!("http://{}/mcp", handle.addr()))
+        .header("Authorization", "Bearer wrong")
+        .header("Content-Type", "application/json")
+        .header("Accept", "application/json, text/event-stream")
+        .body(
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}"#,
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::UNAUTHORIZED);
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn binds_loopback_only() {
+    let handle = start(Bridge::default());
+    assert!(handle.addr().ip().is_loopback(), "{}", handle.addr());
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn tools_list_and_call_round_trip() {
+    crypto_provider();
+    let bridge = Bridge::default();
+    let handle = start(bridge.clone());
+    let answering = tokio::spawn(async move {
+        loop {
+            for (call, reply) in bridge.drain() {
+                let answer = match call.tool {
+                    McpTool::ListChats => Ok(json!([{ "id": "chat-1" }])),
+                    _ => Err("unexpected tool".to_owned()),
+                };
+                let _ = reply.send(answer);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    });
+
+    let transport = StreamableHttpClientTransport::from_config(
+        StreamableHttpClientTransportConfig::with_uri(format!("http://{}/mcp", handle.addr()))
+            .auth_header(TOKEN),
+    );
+    let client = ClientConfig::default().serve(transport).await.unwrap();
+
+    let listed = client.list_tools(Default::default()).await.unwrap();
+    let names: Vec<String> = listed
+        .tools
+        .iter()
+        .map(|tool| tool.name.to_string())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "list_chats",
+            "read_messages",
+            "search_messages",
+            "send_message"
+        ]
+    );
+
+    let result = client
+        .call_tool(CallToolRequestParams::new("list_chats"))
+        .await
+        .unwrap();
+    let text = result.content.iter().find_map(|block| match block {
+        ContentBlock::Text(text) => Some(text.text.clone()),
+        _ => None,
+    });
+    assert!(text.unwrap().contains("chat-1"));
+
+    client.cancel().await.unwrap();
+    answering.abort();
+    handle.shutdown().await;
 }
