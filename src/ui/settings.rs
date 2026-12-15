@@ -997,11 +997,11 @@ fn sections(app: &App) -> Vec<Section> {
                         .desired_width(120.0),
                 );
                 if response.lost_focus() {
-                    if let Ok(port) = draft.trim().parse::<u16>() {
-                        if port != app.settings.mcp_port {
-                            app.settings.mcp_port = port;
-                            app.actions.push(Action::SettingsChanged);
-                        }
+                    if let Ok(port) = draft.trim().parse::<u16>()
+                        && port != app.settings.mcp_port
+                    {
+                        app.settings.mcp_port = port;
+                        app.actions.push(Action::SettingsChanged);
                     }
                     ui.data_mut(|data| data.remove::<String>(id));
                 } else if response.has_focus() {
@@ -1043,10 +1043,9 @@ fn sections(app: &App) -> Vec<Section> {
                     false,
                 )
                 .clicked()
+                    && let Some(token) = &app.settings.mcp_token
                 {
-                    if let Some(token) = &app.settings.mcp_token {
-                        ui.ctx().copy_text(token.clone());
-                    }
+                    ui.ctx().copy_text(token.clone());
                 }
             });
         },

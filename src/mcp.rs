@@ -294,9 +294,7 @@ impl ServerHandler for Handler {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, McpError> {
-        let mut result = ListToolsResult::default();
-        result.tools = tool_definitions();
-        Ok(result)
+        Ok(ListToolsResult::with_all_items(tool_definitions()))
     }
 
     async fn call_tool(
@@ -451,9 +449,9 @@ fn tool_definitions() -> Vec<Tool> {
 
 /// One tool definition; `schema` is its input JSON Schema.
 fn tool(name: &'static str, description: &'static str, schema: Value) -> Tool {
-    let mut definition = Tool::default();
-    definition.name = name.into();
-    definition.description = Some(description.into());
-    definition.input_schema = Arc::new(schema.as_object().cloned().unwrap_or_default());
-    definition
+    Tool::new(
+        name,
+        description,
+        Arc::new(schema.as_object().cloned().unwrap_or_default()),
+    )
 }
