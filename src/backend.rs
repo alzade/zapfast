@@ -7,8 +7,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
+use crate::mcp::{McpCall, McpReply};
 use crate::model::{
     Chat, ChatActivity, ChatId, Contact, Content, Gif, GifError, GifPage, Message, PollDraft,
     StatusUpdate, StickerPack, StorageStats,
@@ -1337,6 +1338,11 @@ pub enum Command {
     InstallUpdate {
         prepared: Box<crate::updates::Prepared>,
         arguments: Vec<String>,
+    },
+    /// One MCP tool call, answered on `reply`.
+    Mcp {
+        call: McpCall,
+        reply: oneshot::Sender<McpReply>,
     },
 }
 

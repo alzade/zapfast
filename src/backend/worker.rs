@@ -10364,6 +10364,11 @@ impl Worker {
                 }
                 self.emit_chat(&chat);
             }
+            // The MCP tools are wired to the worker in the next change; until
+            // then a call is answered instead of left waiting.
+            Command::Mcp { reply, .. } => {
+                let _ = reply.send(Err("MCP calls are not handled yet".to_owned()));
+            }
         }
     }
 
