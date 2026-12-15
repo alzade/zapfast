@@ -93,7 +93,9 @@ Yes. ZapFast is open source under the MIT licence, and the code is
 ### Is it safe for my account?
 
 ZapFast is an unofficial client, and using one may be against WhatsApp's
-terms. It links as a normal companion device and never automates or sends
-messages in bulk, but WhatsApp may still restrict accounts that use
+terms. It links as a normal companion device; optional automation (bots, an
+MCP server, bulk or automatic replies) runs locally on your own accounts and
+is off by default, but WhatsApp's terms may forbid automated use and it may
+ban accounts for it. WhatsApp may still restrict accounts that use
 unofficial clients. [Account safety](/what-is-zapfast/#account-safety) says
 more.

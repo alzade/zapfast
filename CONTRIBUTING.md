@@ -22,10 +22,12 @@ Product boundaries and upstream responsibilities:
 - ZapFast will not embed a browser engine, add telemetry, or introduce a
   ZapFast-operated service. Features that send message content to a third
   party are out of scope.
-- ZapFast will never automate WhatsApp: no bots, MCP server, or API,
-  command-line or scripting interface that reads or sends messages, and no
-  scheduled, bulk or automatic replies. WhatsApp's terms forbid automated
-  use and it bans accounts for it.
+- ZapFast may automate WhatsApp: bots, an MCP server, or an API,
+  command-line or scripting interface that reads or sends messages, and
+  scheduled, bulk or automatic replies, are allowed when opt-in, running
+  locally on the user's machine, and acting only on the user's own linked
+  accounts. WhatsApp's terms may forbid automated use and it may ban
+  accounts for it; enabling automation is the user's own decision and risk.
 
 The guide's [current limitations](https://zapfast.rocks/what-is-zapfast/#what-it-does-not-do-yet)
 describe what is implemented today, not permanent exclusions. Missing features,
