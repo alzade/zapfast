@@ -10372,7 +10372,7 @@ impl Worker {
     }
 
     /// Answers one tool call from the local MCP server.
-    fn mcp_call(&self, call: crate::mcp::McpCall) -> crate::mcp::McpReply {
+    fn mcp_call(&mut self, call: crate::mcp::McpCall) -> crate::mcp::McpReply {
         use crate::mcp::McpTool;
 
         let messages = |messages: Vec<Message>| {
@@ -10413,7 +10413,14 @@ impl Worker {
                 .search_messages(&query, limit)
                 .map(messages)
                 .map_err(|error| format!("messages could not be searched: {error}")),
-            McpTool::SendMessage { .. } => Err("sending is not handled yet".to_owned()),
+            McpTool::SendMessage { chat, text } => match self.archive.chat(&chat) {
+                Ok(None) => Err("unknown chat".to_owned()),
+                Err(error) => Err(format!("chat could not be read: {error}")),
+                Ok(Some(_)) => {
+                    self.send_text(chat.clone(), text, None, Vec::new(), None);
+                    Ok(serde_json::json!({ "sent": true, "chat": chat }))
+                }
+            },
         }
     }
 
@@ -30997,5 +31004,52 @@ mod mcp_tests {
             .unwrap();
         assert_eq!(stored.status, Delivery::Delivered);
         assert!(stored.read_at.is_none());
+    }
+
+    /// A send over MCP takes the same path as a send from the window: a known
+    /// chat is handed to `send_text` (its refusal shows as the usual event),
+    /// and an unknown chat is an error that touches nothing.
+    #[tokio::test]
+    async fn send_message_replies_and_uses_existing_send_path() {
+        let (mut worker, events, _inbox, _wa) = receipt_tests::worker();
+        worker.privacy_ready = true;
+        worker
+            .archive
+            .upsert_chat(&Chat::new(
+                receipt_tests::PEER.to_owned(),
+                "Fixture".to_owned(),
+            ))
+            .unwrap();
+
+        let unknown = ask(
+            &mut worker,
+            McpTool::SendMessage {
+                chat: "999@s.whatsapp.net".to_owned(),
+                text: "Halo".to_owned(),
+            },
+        )
+        .await;
+        assert_eq!(unknown, Err("unknown chat".to_owned()));
+        assert!(events.try_recv().is_err());
+
+        let reply = ask(
+            &mut worker,
+            McpTool::SendMessage {
+                chat: receipt_tests::PEER.to_owned(),
+                text: "Halo".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(reply["sent"], true);
+        let refused: Vec<_> = events
+            .try_iter()
+            .filter(|event| matches!(event, Event::SendRefused { .. }))
+            .collect();
+        assert!(matches!(
+            refused.as_slice(),
+            [Event::SendRefused { unsent: Unsent::Text(text), reason: Refusal::Offline, .. }]
+                if text == "Halo"
+        ));
     }
 }
