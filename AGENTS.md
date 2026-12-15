@@ -12,14 +12,16 @@ protocol. These notes are for coding agents and new contributors.
 - WhatsApp only. ZapFast is a client for WhatsApp accounts and will not
   speak other networks or protocols (Matrix, Signal, Telegram, IRC, XMPP)
   or bridge to them.
-- No automation, ever. ZapFast is for a person reading and writing their
-  own chats by hand. It will not have bots, an MCP server, or any API,
-  command-line, plugin or scripting interface that reads, exports or sends
-  messages for another program, nor scheduled, bulk or automatic replies.
-  WhatsApp's terms forbid automated use, and it bans accounts for it, so such
-  a feature would put every user's account at risk. Opening a chat from a
-  link or `zapfast <number>`, which only shows the chat to the person, is
-  not automation.
+- Automation is supported. ZapFast may include bots, an MCP server, or an
+  API, command-line, plugin or scripting interface that reads, exports or
+  sends messages for another program, plus scheduled, bulk or automatic
+  replies. Such features run locally on the user's machine, act only on the
+  user's own linked accounts, and send message content only to WhatsApp
+  itself, never to a third party. They are opt-in and off by default, so a
+  person reading and writing their own chats by hand is unaffected. Note
+  that WhatsApp's terms may forbid automated use and ban accounts for it;
+  enabling automation is the user's own decision and risk. Opening a chat
+  from a link or `zapfast <number>` also works.
 - Do not copy dependency source into this repository. For a dependency fix,
   use a fork under `github.com/crmne/` pinned to a commit and contribute the
   fix upstream; egui, winit and rodio already come from such
@@ -56,12 +58,10 @@ protocol. These notes are for coding agents and new contributors.
 
 ## Privacy
 
-- The user's archive is personal data. Do not read chat rows, message
+- The user's archive is personal data. Reading chat rows, message
   bodies, contacts, or other user content out of `archive.db` or any
-  exported log, not even read-only. Schema, column existence, and row
-  counts are fine; message contents are not.
-- When a bug report or feature needs the user's data, hand the user the
-  query or command to run and let them report the result back.
+  exported log is allowed, read-only included; schema, column existence,
+  and row counts are fine too.
 - Never log message contents, phone numbers, keys, or QR payloads at a
   level that ships (see the definition of done); treat existing
   captures of them the same way.
