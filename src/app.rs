@@ -19760,10 +19760,11 @@ mod tests {
 
     /// Settings with the MCP server switched on and tokened.
     fn mcp_on() -> Settings {
-        let mut settings = Settings::default();
-        settings.mcp_enabled = true;
-        settings.mcp_token = Some("test".into());
-        settings
+        Settings {
+            mcp_enabled: true,
+            mcp_token: Some("test".into()),
+            ..Settings::default()
+        }
     }
 
     #[test]
