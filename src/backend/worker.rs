@@ -1147,6 +1147,7 @@ pub async fn run(
     commands: mpsc::UnboundedSender<Command>,
     mut inbox: mpsc::UnboundedReceiver<Command>,
     waker: Waker,
+    mcp_locked: crate::mcp::LockGate,
 ) {
     // The interface's language, from before there is a worker to keep it: an
     // archive that will not open is reported in it too.
@@ -1267,6 +1268,7 @@ pub async fn run(
                 .set_meta(star_recovery::STARS_RECOVERED, "complete")
                 .is_ok());
     let mut worker = Worker {
+        mcp_locked,
         cache_drops_after_commit: Default::default(),
         locale,
         privacy_ready: privacy_confirmed,
@@ -1798,6 +1800,9 @@ struct PendingAvatar {
 }
 
 struct Worker {
+    /// Whether the app is locked, kept fresh by the window: a queued MCP
+    /// send refuses on it when the worker runs it, not only at drain time.
+    mcp_locked: crate::mcp::LockGate,
     /// Cached files whose removal waits for the open archive batch to
     /// commit: should it roll back, their messages still point at them.
     cache_drops_after_commit: std::sync::Mutex<Vec<std::path::PathBuf>>,
@@ -10285,7 +10290,9 @@ impl Worker {
         }
     }
 
-    /// Answers one tool call from the local MCP server.
+    /// Answers one tool call from the local MCP server. Locked chats stay
+    /// out of every read, like they stay out of the ordinary lists, and a
+    /// send refuses while the app gate says locked.
     fn mcp_call(&mut self, call: crate::mcp::McpCall) -> crate::mcp::McpReply {
         use crate::mcp::McpTool;
 
@@ -10297,13 +10304,24 @@ impl Worker {
                     .collect(),
             )
         };
+        let is_locked = |chat: &str| {
+            self.archive
+                .chat(chat)
+                .ok()
+                .flatten()
+                .is_some_and(|row| row.locked)
+        };
         match call.tool {
             McpTool::ListChats => self
                 .archive
                 .chats()
                 .map(|chats| {
                     serde_json::Value::Array(
-                        chats.iter().map(crate::mcp::tools::chat_json).collect(),
+                        chats
+                            .iter()
+                            .filter(|chat| !chat.locked)
+                            .map(crate::mcp::tools::chat_json)
+                            .collect(),
                     )
                 })
                 .map_err(|error| format!("chats could not be listed: {error}")),
@@ -10311,30 +10329,44 @@ impl Worker {
                 chat,
                 limit,
                 before,
-            } => self
-                .archive
-                .messages(
-                    &chat,
-                    before
-                        .as_ref()
-                        .map(|(timestamp, id)| (*timestamp, id.as_str())),
-                    limit,
-                )
-                .map(messages)
-                .map_err(|error| format!("messages could not be read: {error}")),
+            } => {
+                if is_locked(&chat) {
+                    return Err("locked chat".to_owned());
+                }
+                self.archive
+                    .messages(
+                        &chat,
+                        before
+                            .as_ref()
+                            .map(|(timestamp, id)| (*timestamp, id.as_str())),
+                        limit,
+                    )
+                    .map(messages)
+                    .map_err(|error| format!("messages could not be read: {error}"))
+            }
             McpTool::SearchMessages { query, limit } => self
                 .archive
                 .search_messages(&query, limit)
+                .map(|hits| {
+                    hits.into_iter()
+                        .filter(|message| !is_locked(&message.chat))
+                        .collect::<Vec<_>>()
+                })
                 .map(messages)
                 .map_err(|error| format!("messages could not be searched: {error}")),
-            McpTool::SendMessage { chat, text } => match self.archive.chat(&chat) {
-                Ok(None) => Err("unknown chat".to_owned()),
-                Err(error) => Err(format!("chat could not be read: {error}")),
-                Ok(Some(_)) => {
-                    self.send_text(chat.clone(), text, None, Vec::new(), None);
-                    Ok(serde_json::json!({ "sent": true, "chat": chat }))
+            McpTool::SendMessage { chat, text } => {
+                if self.mcp_locked.load(std::sync::atomic::Ordering::Relaxed) {
+                    return Err("locked".to_owned());
                 }
-            },
+                match self.archive.chat(&chat) {
+                    Ok(None) => Err("unknown chat".to_owned()),
+                    Err(error) => Err(format!("chat could not be read: {error}")),
+                    Ok(Some(_)) => {
+                        self.send_text(chat.clone(), text, None, Vec::new(), None);
+                        Ok(serde_json::json!({ "sent": true, "chat": chat }))
+                    }
+                }
+            }
         }
     }
 
@@ -22571,6 +22603,7 @@ mod receipt_tests {
         let root =
             std::env::temp_dir().join(format!("zapfast-worker-test-{}-{n}", std::process::id()));
         let worker = Worker {
+            mcp_locked: crate::mcp::new_lock_gate(),
             cache_drops_after_commit: Default::default(),
             locale: crate::i18n::Locale::default(),
             privacy_ready: true,
@@ -30714,5 +30747,87 @@ mod mcp_tests {
             [Event::SendRefused { unsent: Unsent::Text(text), reason: Refusal::Offline, .. }]
                 if text == "Halo"
         ));
+    }
+
+    /// A locked chat stays out of the MCP reads, like it stays out of the
+    /// ordinary lists: no name, no messages, no search hits.
+    #[tokio::test]
+    async fn locked_chats_stay_out_of_mcp_reads() {
+        let (mut worker, events, _inbox, _wa) = receipt_tests::worker();
+        worker.privacy_ready = true;
+        worker
+            .archive
+            .upsert_chat(&Chat::new(
+                receipt_tests::PEER.to_owned(),
+                "Fixture".to_owned(),
+            ))
+            .unwrap();
+        worker
+            .archive
+            .set_locked(receipt_tests::PEER, true)
+            .unwrap();
+        let mut incoming = receipt_tests::own_message("incoming", 10);
+        incoming.from_me = false;
+        incoming.sender = receipt_tests::PEER.into();
+        incoming.content = Content::text("rahasia");
+        worker.store_message(incoming, None, None);
+        while events.try_recv().is_ok() {}
+
+        let chats = ask(&mut worker, McpTool::ListChats).await.unwrap();
+        assert!(chats.as_array().unwrap().is_empty());
+
+        let read = ask(
+            &mut worker,
+            McpTool::ReadMessages {
+                chat: receipt_tests::PEER.to_owned(),
+                limit: 10,
+                before: None,
+            },
+        )
+        .await;
+        assert_eq!(read, Err("locked chat".to_owned()));
+
+        let found = ask(
+            &mut worker,
+            McpTool::SearchMessages {
+                query: "rahasia".to_owned(),
+                limit: 5,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(found.as_array().unwrap().is_empty());
+    }
+
+    /// A send queued before the app locked is refused when the worker runs
+    /// it: the gate the window keeps fresh decides, not the drain-time copy.
+    #[tokio::test]
+    async fn send_is_refused_once_the_gate_says_locked() {
+        let (mut worker, events, _inbox, _wa) = receipt_tests::worker();
+        worker.privacy_ready = true;
+        worker
+            .archive
+            .upsert_chat(&Chat::new(
+                receipt_tests::PEER.to_owned(),
+                "Fixture".to_owned(),
+            ))
+            .unwrap();
+        worker
+            .mcp_locked
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+
+        let reply = ask(
+            &mut worker,
+            McpTool::SendMessage {
+                chat: receipt_tests::PEER.to_owned(),
+                text: "Halo".to_owned(),
+            },
+        )
+        .await;
+        assert_eq!(reply, Err("locked".to_owned()));
+        assert!(
+            events.try_recv().is_err(),
+            "nothing is sent or refused visibly"
+        );
     }
 }

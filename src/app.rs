@@ -4125,6 +4125,12 @@ impl App {
     /// is not linked.
     fn drain_mcp(&mut self) {
         let locked = self.app_lock.is_locked();
+        for account in &self.accounts {
+            account
+                .backend
+                .mcp_gate()
+                .store(locked, std::sync::atomic::Ordering::Relaxed);
+        }
         for (call, reply) in self.mcp.drain() {
             if locked {
                 let _ = reply.send(Err("locked".to_owned()));
@@ -7792,12 +7798,23 @@ impl App {
     /// making its token the first time it is switched on. Sent only when it
     /// changes, like `sync_prefetch`.
     fn sync_mcp(&mut self) {
-        if self.settings.mcp_enabled && self.settings.mcp_token.is_none() {
-            self.settings.mcp_token = Some(crate::mcp::generate_token());
+        if let Some(message) = self.mcp.take_error() {
+            self.toast_error(message);
+        }
+        if self.settings.mcp_enabled
+            && self.settings.mcp_token.is_none()
+            && let Some(token) = crate::mcp::generate_token()
+        {
+            self.settings.mcp_token = Some(token);
             self.settings_dirty = true;
         }
+        let token_ready = self
+            .settings
+            .mcp_token
+            .as_deref()
+            .is_some_and(|token| !token.is_empty());
         let wanted = (
-            self.settings.mcp_enabled && !cfg!(feature = "demo"),
+            self.settings.mcp_enabled && token_ready && !cfg!(feature = "demo"),
             self.settings.mcp_port,
             self.settings.mcp_token.clone(),
         );
@@ -7806,13 +7823,15 @@ impl App {
         }
         let was_on = self.mcp_sent.as_ref().is_some_and(|sent| sent.0);
         self.mcp_sent = Some(wanted.clone());
-        if wanted.0 {
+        if wanted.0
+            && let Some(token) = &wanted.2
+        {
             let orders = self
                 .mcp_control
                 .get_or_insert_with(|| crate::mcp::spawn_thread(self.mcp.clone()));
             let _ = orders.send(crate::mcp::McpControl::Start {
                 port: wanted.1,
-                token: wanted.2.unwrap_or_default(),
+                token: token.clone(),
             });
         } else {
             if was_on {

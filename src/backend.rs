@@ -1940,6 +1940,9 @@ pub struct Backend {
     events: std::sync::mpsc::Receiver<Event>,
     thread: Option<std::thread::JoinHandle<()>>,
     offline: bool,
+    /// Whether the app is locked, shared with the worker so a queued MCP
+    /// send still refuses when the app locks after the call was handed over.
+    mcp_gate: crate::mcp::LockGate,
     #[cfg(any(test, feature = "demo"))]
     demo_commands: Option<std::sync::Mutex<Vec<Command>>>,
     #[cfg(any(test, feature = "demo"))]
@@ -1963,13 +1966,23 @@ impl Backend {
             .expect("unable to start the async runtime");
         let worker_commands = command_tx.clone();
         let (startup, started) = tokio::sync::oneshot::channel();
+        let mcp_gate = crate::mcp::new_lock_gate();
+        let worker_gate = mcp_gate.clone();
         let thread = std::thread::Builder::new()
             .name("zapfast-backend".to_string())
             .spawn(move || {
                 runtime.block_on(async move {
                     if started.await.is_ok() {
-                        worker::run(dirs, locale, event_tx, worker_commands, command_rx, waker)
-                            .await;
+                        worker::run(
+                            dirs,
+                            locale,
+                            event_tx,
+                            worker_commands,
+                            command_rx,
+                            waker,
+                            worker_gate,
+                        )
+                        .await;
                     }
                 });
                 runtime.shutdown_timeout(Duration::from_secs(3));
@@ -1982,6 +1995,7 @@ impl Backend {
             events: event_rx,
             thread: Some(thread),
             offline: false,
+            mcp_gate,
             #[cfg(any(test, feature = "demo"))]
             demo_commands: None,
             #[cfg(any(test, feature = "demo"))]
@@ -2002,6 +2016,7 @@ impl Backend {
                 events: event_rx,
                 thread: None,
                 offline: true,
+                mcp_gate: crate::mcp::new_lock_gate(),
                 #[cfg(any(test, feature = "demo"))]
                 demo_commands: None,
                 #[cfg(any(test, feature = "demo"))]
@@ -2046,6 +2061,11 @@ impl Backend {
     /// Disables commands except shutdown.
     pub fn set_offline(&mut self, offline: bool) {
         self.offline = offline;
+    }
+
+    /// The gate the worker refuses MCP sends on while the app is locked.
+    pub fn mcp_gate(&self) -> &crate::mcp::LockGate {
+        &self.mcp_gate
     }
 
     pub fn is_offline(&self) -> bool {

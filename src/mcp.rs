@@ -69,6 +69,8 @@ pub struct Bridge {
     /// Wakes the window when a call lands, so it drains without waiting for
     /// a repaint. Unset in tests, which drain by hand.
     wake: Option<crate::backend::Waker>,
+    /// Why the server last failed to start, for the window to show once.
+    start_error: Arc<Mutex<Option<String>>>,
 }
 
 impl Bridge {
@@ -77,7 +79,23 @@ impl Bridge {
         Self {
             queue: Default::default(),
             wake: Some(waker),
+            start_error: Default::default(),
         }
+    }
+
+    /// Notes why the server failed to start, for the window to surface.
+    pub fn record_error(&self, message: String) {
+        if let Ok(mut slot) = self.start_error.lock() {
+            *slot = Some(message);
+        }
+    }
+
+    /// Takes the last recorded start failure, if any.
+    pub fn take_error(&self) -> Option<String> {
+        self.start_error
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
     }
 
     /// Queues `call` and returns the channel its answer arrives on.
@@ -112,11 +130,21 @@ const MAX_LIMIT: usize = 200;
 /// Page size of the read and search tools when the caller names none.
 const DEFAULT_LIMIT: usize = 50;
 
-/// A fresh server token: 32 random bytes, hex.
-pub fn generate_token() -> String {
+/// A fresh server token: 32 random bytes, hex. `None` when the system
+/// random source refuses, so callers stay stopped rather than start open.
+pub fn generate_token() -> Option<String> {
     let mut bytes = [0u8; 32];
-    getrandom::fill(&mut bytes).expect("the system random generator is unavailable");
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    getrandom::fill(&mut bytes).ok()?;
+    Some(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+/// Whether the app is locked, shared with each worker so a call queued
+/// before a lock still refuses its send when the worker runs it.
+pub type LockGate = Arc<std::sync::atomic::AtomicBool>;
+
+/// A fresh, unlocked gate.
+pub fn new_lock_gate() -> LockGate {
+    Arc::new(std::sync::atomic::AtomicBool::new(false))
 }
 
 /// One order for the server thread.
@@ -152,7 +180,10 @@ pub fn spawn_thread(bridge: Bridge) -> tokio::sync::mpsc::UnboundedSender<McpCon
                             match McpServer::start(bridge.clone(), port, token) {
                                 Ok(started) => handle = Some(started),
                                 Err(error) => {
-                                    log::error!("the MCP server did not start: {error}")
+                                    log::error!("the MCP server did not start: {error}");
+                                    bridge.record_error(format!(
+                                        "the MCP server did not start: {error}"
+                                    ));
                                 }
                             }
                         }
@@ -327,58 +358,86 @@ fn tool_error(message: String) -> CallToolResponse {
     CallToolResult::error(vec![ContentBlock::text(message)]).into()
 }
 
-/// One call from the MCP name and arguments a client sent.
+/// One call from the MCP name and arguments a client sent. Arguments are
+/// validated strictly: a wrongly typed or hollow value is an error, never a
+/// silent fallback to the active account or a first page.
 fn parse_call(
     name: &str,
     arguments: Option<&serde_json::Map<String, Value>>,
 ) -> Result<McpCall, String> {
     let empty = serde_json::Map::new();
     let arguments = arguments.unwrap_or(&empty);
-    let account = arguments
-        .get("account_id")
-        .and_then(Value::as_str)
-        .map(str::to_owned);
-    let text = |key: &str| -> Result<String, String> {
-        arguments
+    let account = match arguments.get("account_id") {
+        None => None,
+        Some(Value::String(id)) if valid_id(id) => Some(id.clone()),
+        Some(_) => return Err("account_id must be a non-empty string".to_owned()),
+    };
+    let text = |key: &str, max: usize| -> Result<String, String> {
+        let value = arguments
             .get(key)
             .and_then(Value::as_str)
-            .map(str::to_owned)
-            .ok_or_else(|| format!("{key} is required"))
+            .ok_or_else(|| format!("{key} is required"))?;
+        if value.trim().is_empty() {
+            return Err(format!("{key} must not be empty"));
+        }
+        if value.chars().count() > max {
+            return Err(format!("{key} is too long"));
+        }
+        Ok(value.to_owned())
     };
-    let limit = || {
-        arguments
-            .get("limit")
-            .and_then(Value::as_u64)
-            .map(|limit| {
-                usize::try_from(limit)
-                    .unwrap_or(MAX_LIMIT)
-                    .clamp(1, MAX_LIMIT)
-            })
-            .unwrap_or(DEFAULT_LIMIT)
+    let limit = || -> Result<usize, String> {
+        match arguments.get("limit") {
+            None => Ok(DEFAULT_LIMIT),
+            Some(value) => value
+                .as_u64()
+                .map(|limit| {
+                    usize::try_from(limit)
+                        .unwrap_or(MAX_LIMIT)
+                        .clamp(1, MAX_LIMIT)
+                })
+                .ok_or_else(|| "limit must be an integer".to_owned()),
+        }
+    };
+    let before = || -> Result<Option<(i64, String)>, String> {
+        match arguments.get("before") {
+            None => Ok(None),
+            Some(before) => {
+                let timestamp = before
+                    .get("timestamp")
+                    .and_then(Value::as_i64)
+                    .ok_or_else(|| "before.timestamp must be an integer".to_owned())?;
+                let id = before
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .filter(|id| valid_id(id))
+                    .ok_or_else(|| "before.id must be a non-empty string".to_owned())?;
+                Ok(Some((timestamp, id.to_owned())))
+            }
+        }
     };
     let tool = match name {
         "list_chats" => McpTool::ListChats,
         "read_messages" => McpTool::ReadMessages {
-            chat: text("chat")?,
-            limit: limit(),
-            before: arguments.get("before").and_then(|before| {
-                Some((
-                    before.get("timestamp")?.as_i64()?,
-                    before.get("id")?.as_str()?.to_owned(),
-                ))
-            }),
+            chat: text("chat", 256)?,
+            limit: limit()?,
+            before: before()?,
         },
         "search_messages" => McpTool::SearchMessages {
-            query: text("query")?,
-            limit: limit(),
+            query: text("query", 256)?,
+            limit: limit()?,
         },
         "send_message" => McpTool::SendMessage {
-            chat: text("chat")?,
-            text: text("text")?,
+            chat: text("chat", 256)?,
+            text: text("text", 4096)?,
         },
         other => return Err(format!("unknown tool: {other}")),
     };
     Ok(McpCall { account, tool })
+}
+
+/// Whether an id from a client is a usable short identifier.
+fn valid_id(id: &str) -> bool {
+    !id.is_empty() && id.chars().count() <= 128
 }
 
 /// The tools as a client sees them.
@@ -454,4 +513,99 @@ fn tool(name: &'static str, description: &'static str, schema: Value) -> Tool {
         description,
         Arc::new(schema.as_object().cloned().unwrap_or_default()),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn call(name: &str, value: serde_json::Value) -> Result<McpCall, String> {
+        parse_call(name, value.as_object())
+    }
+
+    #[test]
+    fn valid_calls_parse() {
+        let parsed = call("list_chats", json!(null)).unwrap();
+        assert_eq!(parsed.account, None);
+        assert!(matches!(parsed.tool, McpTool::ListChats));
+
+        let parsed = call(
+            "read_messages",
+            json!({"chat": "1@s.whatsapp.net", "before": {"timestamp": 5, "id": "m1"}}),
+        )
+        .unwrap();
+        match &parsed.tool {
+            McpTool::ReadMessages {
+                before: Some((5, id)),
+                ..
+            } => assert_eq!(id, "m1"),
+            other => panic!("expected the before cursor, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn wrongly_typed_account_is_an_error_not_the_active_account() {
+        let error = call("list_chats", json!({"account_id": 123})).unwrap_err();
+        assert!(error.contains("account_id"), "{error}");
+        let error = call("list_chats", json!({"account_id": ""})).unwrap_err();
+        assert!(error.contains("account_id"), "{error}");
+    }
+
+    #[test]
+    fn malformed_before_is_an_error_not_a_first_page() {
+        let error = call(
+            "read_messages",
+            json!({"chat": "1@s.whatsapp.net", "before": {"timestamp": 5}}),
+        )
+        .unwrap_err();
+        assert!(error.contains("before"), "{error}");
+        let error = call(
+            "read_messages",
+            json!({"chat": "1@s.whatsapp.net", "before": "soon"}),
+        )
+        .unwrap_err();
+        assert!(error.contains("before"), "{error}");
+    }
+
+    #[test]
+    fn empty_and_overlong_texts_are_errors() {
+        assert!(
+            call(
+                "send_message",
+                json!({"chat": "1@s.whatsapp.net", "text": "  "})
+            )
+            .is_err()
+        );
+        assert!(
+            call(
+                "send_message",
+                json!({"chat": "1@s.whatsapp.net", "text": "x".repeat(4097)})
+            )
+            .is_err()
+        );
+        assert!(call("search_messages", json!({"query": ""})).is_err());
+        assert!(call("read_messages", json!({"chat": "x".repeat(257)})).is_err());
+    }
+
+    #[test]
+    fn limit_must_be_an_integer_and_clamps() {
+        assert!(call("search_messages", json!({"query": "hi", "limit": "many"})).is_err());
+        let parsed = call("search_messages", json!({"query": "hi", "limit": 99999})).unwrap();
+        assert!(matches!(
+            parsed.tool,
+            McpTool::SearchMessages {
+                limit: MAX_LIMIT,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn token_compare_accepts_only_the_token() {
+        assert!(tokens_match("secret", "secret"));
+        assert!(!tokens_match("secret", "secre"));
+        assert!(!tokens_match("secret", ""));
+        assert!(!tokens_match("", "secret"));
+    }
 }
