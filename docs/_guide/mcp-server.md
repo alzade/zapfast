@@ -25,7 +25,8 @@ the token, with **Regenerate** for a fresh one and **Copy** to put it on
 the clipboard. **Copy config** copies a ready client configuration.
 
 Switching the server off stops new connections and fails any call still
-waiting. While the app lock is on, every call is refused.
+waiting to be handed to the app; a call already running finishes or times
+out. While the app lock is on, every call is refused.
 
 ## Tools
 

@@ -998,6 +998,7 @@ fn sections(app: &App) -> Vec<Section> {
                 );
                 if response.lost_focus() {
                     if let Ok(port) = draft.trim().parse::<u16>()
+                        && port >= 1
                         && port != app.settings.mcp_port
                     {
                         app.settings.mcp_port = port;
@@ -1015,11 +1016,10 @@ fn sections(app: &App) -> Vec<Section> {
         translated(locale, "A connection needs this token. Keep it secret."),
         move |ui, app| {
             ui.add_enabled_ui(mcp_on, |ui| {
-                let shown = app
-                    .settings
-                    .mcp_token
-                    .clone()
-                    .unwrap_or_else(|| "None yet".to_owned());
+                let shown =
+                    app.settings.mcp_token.clone().unwrap_or_else(|| {
+                        crate::i18n::gettext(app.locale, "None yet").into_owned()
+                    });
                 ui.label(
                     egui::RichText::new(shown)
                         .family(egui::FontFamily::Monospace)
@@ -1032,8 +1032,9 @@ fn sections(app: &App) -> Vec<Section> {
                     false,
                 )
                 .clicked()
+                    && let Some(token) = crate::mcp::generate_token()
                 {
-                    app.settings.mcp_token = Some(crate::mcp::generate_token());
+                    app.settings.mcp_token = Some(token);
                     app.actions.push(Action::SettingsChanged);
                 }
                 if theme::pill_button(

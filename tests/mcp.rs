@@ -122,3 +122,41 @@ async fn tools_list_and_call_round_trip() {
     answering.abort();
     handle.shutdown().await;
 }
+
+#[tokio::test]
+async fn shutdown_frees_the_port() {
+    let first = McpServer::start(Bridge::default(), 0, TOKEN.to_owned()).unwrap();
+    let port = first.addr().port();
+    first.shutdown().await;
+    let second = McpServer::start(Bridge::default(), port, TOKEN.to_owned())
+        .expect("the freed port binds again");
+    second.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_failed_start_is_recorded_on_the_bridge() {
+    let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = held.local_addr().unwrap().port();
+    let bridge = Bridge::default();
+    let orders = zapfast::mcp::spawn_thread(bridge.clone());
+    orders
+        .send(zapfast::mcp::McpControl::Start {
+            port,
+            token: TOKEN.to_owned(),
+        })
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut error = None;
+    while std::time::Instant::now() < deadline {
+        if let Some(message) = bridge.take_error() {
+            error = Some(message);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let _ = orders.send(zapfast::mcp::McpControl::Stop);
+    assert!(
+        error.is_some(),
+        "the busy port is reported, not panicked on"
+    );
+}
