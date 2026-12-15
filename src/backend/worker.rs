@@ -10364,11 +10364,56 @@ impl Worker {
                 }
                 self.emit_chat(&chat);
             }
-            // The MCP tools are wired to the worker in the next change; until
-            // then a call is answered instead of left waiting.
-            Command::Mcp { reply, .. } => {
-                let _ = reply.send(Err("MCP calls are not handled yet".to_owned()));
+            // The local MCP server's tool calls, answered on their own channel.
+            Command::Mcp { call, reply } => {
+                let _ = reply.send(self.mcp_call(call));
             }
+        }
+    }
+
+    /// Answers one tool call from the local MCP server.
+    fn mcp_call(&self, call: crate::mcp::McpCall) -> crate::mcp::McpReply {
+        use crate::mcp::McpTool;
+
+        let messages = |messages: Vec<Message>| {
+            serde_json::Value::Array(
+                messages
+                    .iter()
+                    .map(crate::mcp::tools::message_json)
+                    .collect(),
+            )
+        };
+        match call.tool {
+            McpTool::ListChats => self
+                .archive
+                .chats()
+                .map(|chats| {
+                    serde_json::Value::Array(
+                        chats.iter().map(crate::mcp::tools::chat_json).collect(),
+                    )
+                })
+                .map_err(|error| format!("chats could not be listed: {error}")),
+            McpTool::ReadMessages {
+                chat,
+                limit,
+                before,
+            } => self
+                .archive
+                .messages(
+                    &chat,
+                    before
+                        .as_ref()
+                        .map(|(timestamp, id)| (*timestamp, id.as_str())),
+                    limit,
+                )
+                .map(messages)
+                .map_err(|error| format!("messages could not be read: {error}")),
+            McpTool::SearchMessages { query, limit } => self
+                .archive
+                .search_messages(&query, limit)
+                .map(messages)
+                .map_err(|error| format!("messages could not be searched: {error}")),
+            McpTool::SendMessage { .. } => Err("sending is not handled yet".to_owned()),
         }
     }
 
@@ -30864,5 +30909,93 @@ mod extended_poll_tests {
         let mut message = wa::Message::default();
         message.poll_creation_message_v5 = MessageField::some(poll());
         assert!(matches!(classify(&message), Some(Content::Poll { .. })));
+    }
+}
+
+#[cfg(test)]
+mod mcp_tests {
+    use super::*;
+    use crate::mcp::{McpCall, McpReply, McpTool};
+    use tokio::sync::oneshot;
+
+    /// Asks one tool over the MCP command and waits for its answer.
+    async fn ask(worker: &mut Worker, tool: McpTool) -> McpReply {
+        let (reply, answer) = oneshot::channel();
+        worker
+            .handle_command(Command::Mcp {
+                call: McpCall {
+                    account: None,
+                    tool,
+                },
+                reply,
+            })
+            .await;
+        answer.await.expect("the worker answers")
+    }
+
+    /// The read tools answer with the archive's own data and never mark
+    /// anything read.
+    #[tokio::test]
+    async fn read_tool_sends_no_receipt() {
+        let (mut worker, events, _inbox, _wa) = receipt_tests::worker();
+        worker.privacy_ready = true;
+        worker
+            .archive
+            .upsert_chat(&Chat::new(
+                receipt_tests::PEER.to_owned(),
+                "Fixture".to_owned(),
+            ))
+            .unwrap();
+        let mut incoming = receipt_tests::own_message("incoming", 10);
+        incoming.from_me = false;
+        incoming.sender = receipt_tests::PEER.into();
+        incoming.status = Delivery::Delivered;
+        incoming.content = Content::text("Halo");
+        worker.store_message(incoming, None, None);
+        worker.store_message(receipt_tests::own_message("own", 20), None, None);
+        while events.try_recv().is_ok() {}
+
+        let chats = ask(&mut worker, McpTool::ListChats).await.unwrap();
+        let chats = chats.as_array().unwrap();
+        assert_eq!(chats.len(), 1);
+        assert_eq!(chats[0]["id"], receipt_tests::PEER);
+        assert_eq!(chats[0]["name"], worker.archive.chats().unwrap()[0].name);
+        assert_eq!(chats[0]["kind"], "direct");
+
+        let messages = ask(
+            &mut worker,
+            McpTool::ReadMessages {
+                chat: receipt_tests::PEER.to_owned(),
+                limit: 10,
+                before: None,
+            },
+        )
+        .await
+        .unwrap();
+        let messages = messages.as_array().unwrap();
+        assert_eq!(messages.len(), 2);
+        assert!(messages.iter().any(|message| {
+            message["id"] == "incoming" && message["text"] == "Halo" && message["from_me"] == false
+        }));
+
+        let found = ask(
+            &mut worker,
+            McpTool::SearchMessages {
+                query: "Halo".to_owned(),
+                limit: 5,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(found.as_array().unwrap().len(), 1);
+
+        assert!(events.try_recv().is_err(), "a read over MCP emits no event");
+        let stored = worker
+            .archive
+            .message(receipt_tests::PEER, "incoming")
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.status, Delivery::Delivered);
+        assert!(stored.read_at.is_none());
     }
 }
