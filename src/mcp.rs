@@ -66,9 +66,20 @@ type Queue = Arc<Mutex<VecDeque<(McpCall, oneshot::Sender<McpReply>)>>>;
 #[derive(Clone, Default)]
 pub struct Bridge {
     queue: Queue,
+    /// Wakes the window when a call lands, so it drains without waiting for
+    /// a repaint. Unset in tests, which drain by hand.
+    wake: Option<crate::backend::Waker>,
 }
 
 impl Bridge {
+    /// A bridge that wakes `waker` on every submission.
+    pub fn with_waker(waker: crate::backend::Waker) -> Self {
+        Self {
+            queue: Default::default(),
+            wake: Some(waker),
+        }
+    }
+
     /// Queues `call` and returns the channel its answer arrives on.
     pub fn submit(&self, call: McpCall) -> oneshot::Receiver<McpReply> {
         let (reply, answer) = oneshot::channel();
@@ -76,6 +87,9 @@ impl Bridge {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .push_back((call, reply));
+        if let Some(wake) = &self.wake {
+            wake.wake();
+        }
         answer
     }
 
@@ -97,6 +111,68 @@ const SEND_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_LIMIT: usize = 200;
 /// Page size of the read and search tools when the caller names none.
 const DEFAULT_LIMIT: usize = 50;
+
+/// A fresh server token: 32 random bytes, hex.
+pub fn generate_token() -> String {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).expect("the system random generator is unavailable");
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// One order for the server thread.
+#[derive(Debug)]
+pub enum McpControl {
+    /// Serve `bridge` on `port`, requiring `token`.
+    Start { port: u16, token: String },
+    /// Stop serving; queued calls stay queued for the window to fail.
+    Stop,
+}
+
+/// Runs the server on its own thread and runtime, ordered over the channel.
+pub fn spawn_thread(bridge: Bridge) -> tokio::sync::mpsc::UnboundedSender<McpControl> {
+    let (orders, mut inbox) = tokio::sync::mpsc::unbounded_channel();
+    let spawned = std::thread::Builder::new()
+        .name("mcp-server".into())
+        .spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build();
+            let Ok(runtime) = runtime else {
+                log::error!("the MCP server's runtime could not be built");
+                return;
+            };
+            runtime.block_on(async move {
+                let mut handle: Option<Handle> = None;
+                while let Some(order) = inbox.recv().await {
+                    match order {
+                        McpControl::Start { port, token } => {
+                            if let Some(old) = handle.take() {
+                                old.shutdown().await;
+                            }
+                            match McpServer::start(bridge.clone(), port, token) {
+                                Ok(started) => handle = Some(started),
+                                Err(error) => {
+                                    log::error!("the MCP server did not start: {error}")
+                                }
+                            }
+                        }
+                        McpControl::Stop => {
+                            if let Some(old) = handle.take() {
+                                old.shutdown().await;
+                            }
+                        }
+                    }
+                }
+                if let Some(old) = handle.take() {
+                    old.shutdown().await;
+                }
+            });
+        });
+    if spawned.is_err() {
+        log::error!("the MCP server's thread could not be spawned");
+    }
+    orders
+}
 
 /// The error the server's own API reports.
 pub type McpError = ErrorData;

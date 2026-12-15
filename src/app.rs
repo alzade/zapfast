@@ -1043,6 +1043,12 @@ pub struct App {
     announced_offline: bool,
     /// "Connecting" is spoken once per offline episode, not on every retry.
     announced_connecting: bool,
+    /// The local MCP server's bridge: queued calls, drained each frame.
+    mcp: crate::mcp::Bridge,
+    /// Orders for the server thread, while it runs.
+    mcp_control: Option<tokio::sync::mpsc::UnboundedSender<crate::mcp::McpControl>>,
+    /// The server state last sent: on, port, token.
+    mcp_sent: Option<(bool, u16, Option<String>)>,
 }
 
 /// A message that flashes after a jump to it, as WhatsApp does.
@@ -1858,6 +1864,9 @@ impl App {
             call_member_textures: HashMap::new(),
             start_with_system: None,
             login_item: Default::default(),
+            mcp: crate::mcp::Bridge::with_waker(waker.clone()),
+            mcp_control: None,
+            mcp_sent: None,
             waker,
             tray: None,
             tray_allowed: false,
@@ -4108,6 +4117,35 @@ impl App {
         self.deferred_account_actions.extend(deferred);
         for index in removed.into_iter().rev() {
             self.finish_removed(index);
+        }
+    }
+
+    /// Hands the MCP server's queued calls to their accounts, or answers
+    /// them here when the app is locked, the server is off, or the account
+    /// is not linked.
+    fn drain_mcp(&mut self) {
+        let locked = self.app_lock.is_locked();
+        for (call, reply) in self.mcp.drain() {
+            if locked {
+                let _ = reply.send(Err("locked".to_owned()));
+                continue;
+            }
+            if !self.settings.mcp_enabled {
+                let _ = reply.send(Err("disabled".to_owned()));
+                continue;
+            }
+            let index = match call.account.as_deref() {
+                None => Some(self.active),
+                Some(id) => self.accounts.iter().position(|account| account.id.0 == id),
+            };
+            match index {
+                Some(index) => self.accounts[index]
+                    .backend
+                    .send(Command::Mcp { call, reply }),
+                None => {
+                    let _ = reply.send(Err("unknown account".to_owned()));
+                }
+            }
         }
     }
 
@@ -7746,6 +7784,44 @@ impl App {
                     focused: wanted.1.clone(),
                 });
                 account.prefetch_sent = Some(wanted);
+            }
+        }
+    }
+
+    /// Starts, restarts, or stops the local MCP server as the settings say,
+    /// making its token the first time it is switched on. Sent only when it
+    /// changes, like `sync_prefetch`.
+    fn sync_mcp(&mut self) {
+        if self.settings.mcp_enabled && self.settings.mcp_token.is_none() {
+            self.settings.mcp_token = Some(crate::mcp::generate_token());
+            self.settings_dirty = true;
+        }
+        let wanted = (
+            self.settings.mcp_enabled && !cfg!(feature = "demo"),
+            self.settings.mcp_port,
+            self.settings.mcp_token.clone(),
+        );
+        if self.mcp_sent.as_ref() == Some(&wanted) {
+            return;
+        }
+        let was_on = self.mcp_sent.as_ref().is_some_and(|sent| sent.0);
+        self.mcp_sent = Some(wanted.clone());
+        if wanted.0 {
+            let orders = self
+                .mcp_control
+                .get_or_insert_with(|| crate::mcp::spawn_thread(self.mcp.clone()));
+            let _ = orders.send(crate::mcp::McpControl::Start {
+                port: wanted.1,
+                token: wanted.2.unwrap_or_default(),
+            });
+        } else {
+            if was_on {
+                for (_, reply) in self.mcp.drain() {
+                    let _ = reply.send(Err("disabled".to_owned()));
+                }
+            }
+            if let Some(orders) = &self.mcp_control {
+                let _ = orders.send(crate::mcp::McpControl::Stop);
             }
         }
     }
@@ -11426,6 +11502,7 @@ impl App {
         // Before this frame's pages: a reader who moved on ends the wait.
         self.end_pending_follow(ctx);
         self.handle_events();
+        self.drain_mcp();
         self.forget_vanished_pictures(Instant::now());
         for uri in std::mem::take(&mut self.stale_images) {
             crate::image_cache::forget(ctx, &uri);
@@ -11436,6 +11513,7 @@ impl App {
         self.apply_actions(ctx);
         self.sync_chat_export_permission();
         self.sync_prefetch();
+        self.sync_mcp();
         self.hold_media();
         self.follow_receipts();
         self.sync_badge();
@@ -19658,6 +19736,110 @@ mod tests {
         app.start_hidden();
         assert!(app.hide_intent);
         assert_eq!(started.try_recv(), Ok(()));
+    }
+
+    /// An app whose backend only records what it is sent, with the settings
+    /// the MCP tests need.
+    fn mcp_app(
+        settings: Settings,
+    ) -> (
+        App,
+        tokio::sync::mpsc::UnboundedReceiver<Command>,
+        tempfile::TempDir,
+    ) {
+        let root = tempfile::tempdir().unwrap();
+        let (backend, commands) = Backend::recording();
+        let app = App::with_backend(
+            AppDirs::under(root.path()),
+            settings,
+            backend,
+            Waker::default(),
+        );
+        (app, commands, root)
+    }
+
+    /// Settings with the MCP server switched on and tokened.
+    fn mcp_on() -> Settings {
+        let mut settings = Settings::default();
+        settings.mcp_enabled = true;
+        settings.mcp_token = Some("test".into());
+        settings
+    }
+
+    #[test]
+    fn disabled_by_default_sends_no_command() {
+        let (mut app, mut commands, _root) = mcp_app(Settings::default());
+        app.sync_mcp();
+        assert!(
+            app.mcp_control.is_none(),
+            "no server thread starts by default"
+        );
+        assert!(
+            app.settings.mcp_token.is_none(),
+            "no token is made while off"
+        );
+        assert!(commands.try_recv().is_err());
+    }
+
+    #[test]
+    fn mcp_rejected_while_locked() {
+        let (mut app, mut commands, _root) = mcp_app(mcp_on());
+        app.app_lock.lock();
+        let mut answer = app.mcp.submit(crate::mcp::McpCall {
+            account: None,
+            tool: crate::mcp::McpTool::ListChats,
+        });
+        app.drain_mcp();
+        assert_eq!(answer.try_recv(), Ok(Err("locked".to_owned())));
+        assert!(commands.try_recv().is_err());
+    }
+
+    #[test]
+    fn unknown_account_errors() {
+        let (mut app, mut commands, _root) = mcp_app(mcp_on());
+        let mut answer = app.mcp.submit(crate::mcp::McpCall {
+            account: Some("999".into()),
+            tool: crate::mcp::McpTool::ListChats,
+        });
+        app.drain_mcp();
+        assert_eq!(answer.try_recv(), Ok(Err("unknown account".to_owned())));
+        assert!(commands.try_recv().is_err());
+    }
+
+    #[test]
+    fn mcp_call_reaches_active_account_backend() {
+        let (mut app, mut commands, _root) = mcp_app(mcp_on());
+        let _answer = app.mcp.submit(crate::mcp::McpCall {
+            account: None,
+            tool: crate::mcp::McpTool::ListChats,
+        });
+        app.drain_mcp();
+        assert!(
+            matches!(
+                commands.try_recv(),
+                Ok(Command::Mcp { call, .. })
+                    if matches!(call.tool, crate::mcp::McpTool::ListChats)
+            ),
+            "the call goes to the active account's backend"
+        );
+    }
+
+    #[test]
+    fn pending_request_fails_on_disable() {
+        let (mut app, _commands, _root) = mcp_app(mcp_on());
+        app.mcp_sent = Some((true, 8971, Some("test".into())));
+        let mut answer = app.mcp.submit(crate::mcp::McpCall {
+            account: None,
+            tool: crate::mcp::McpTool::ListChats,
+        });
+        assert_eq!(
+            answer.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        );
+        app.settings.mcp_enabled = false;
+        app.sync_mcp();
+        assert_eq!(answer.try_recv(), Ok(Err("disabled".to_owned())));
+        assert!(app.mcp_control.is_none());
     }
 
     /// The shell asks the app what a closed window means and what each
