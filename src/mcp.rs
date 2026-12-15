@@ -10,6 +10,8 @@ use std::sync::{Arc, Mutex};
 use serde_json::Value;
 use tokio::sync::oneshot;
 
+pub mod tools;
+
 /// One tool the MCP server exposes.
 #[derive(Debug, PartialEq, Eq)]
 pub enum McpTool {
