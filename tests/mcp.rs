@@ -100,19 +100,48 @@ async fn tools_list_and_call_round_trip() {
         .collect();
     assert_eq!(
         names,
-        ["list_chats", "read_messages", "search_messages", "send_message", "set_typing"]
+        [
+            "list_chats",
+            "read_messages",
+            "search_messages",
+            "send_message",
+            "set_typing"
+        ]
     );
-    let send = listed.tools.iter().find(|tool| tool.name == "send_message").unwrap();
+    let send = listed
+        .tools
+        .iter()
+        .find(|tool| tool.name == "send_message")
+        .unwrap();
     let send_schema = send.input_schema.as_ref();
     let send_props = send_schema.get("properties").unwrap();
-    assert_eq!(send_props.get("reply_to").unwrap().get("type").unwrap(), "string");
-    assert_eq!(send_schema.get("required").unwrap(), &serde_json::json!(["chat", "text"]));
-    let typing = listed.tools.iter().find(|tool| tool.name == "set_typing").unwrap();
+    assert_eq!(
+        send_props.get("reply_to").unwrap().get("type").unwrap(),
+        "string"
+    );
+    assert_eq!(
+        send_schema.get("required").unwrap(),
+        &json!(["chat", "text"])
+    );
+    let typing = listed
+        .tools
+        .iter()
+        .find(|tool| tool.name == "set_typing")
+        .unwrap();
     let typing_schema = typing.input_schema.as_ref();
-    assert_eq!(typing_schema.get("required").unwrap(), &serde_json::json!(["chat", "composing"]));
+    assert_eq!(
+        typing_schema.get("required").unwrap(),
+        &json!(["chat", "composing"])
+    );
     let typing_props = typing_schema.get("properties").unwrap();
-    assert_eq!(typing_props.get("chat").unwrap().get("type").unwrap(), "string");
-    assert_eq!(typing_props.get("composing").unwrap().get("type").unwrap(), "boolean");
+    assert_eq!(
+        typing_props.get("chat").unwrap().get("type").unwrap(),
+        "string"
+    );
+    assert_eq!(
+        typing_props.get("composing").unwrap().get("type").unwrap(),
+        "boolean"
+    );
 
     let result = client
         .call_tool(CallToolRequestParams::new("list_chats"))
