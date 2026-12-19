@@ -10441,12 +10441,10 @@ impl Worker {
                     Err(error) => Err(format!("chat could not be read: {error}")),
                     Ok(Some(_)) => {
                         let target = reply_to.map(crate::model::ReplyTarget::from);
-                        if let Some(reply) = target.as_ref() {
-                            if self.quote_target(&chat, Some(reply)).is_err() {
-                                return Err(
-                                    "reply_to message is not available in this chat".to_owned()
-                                );
-                            }
+                        if let Some(reply) = target.as_ref()
+                            && self.quote_target(&chat, Some(reply)).is_err()
+                        {
+                            return Err("reply_to message is not available in this chat".to_owned());
                         }
                         self.send_text(chat.clone(), text, target, Vec::new(), None);
                         Ok(serde_json::json!({ "sent": true, "chat": chat }))
