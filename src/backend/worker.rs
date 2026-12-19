@@ -10354,7 +10354,11 @@ impl Worker {
                 })
                 .map(messages)
                 .map_err(|error| format!("messages could not be searched: {error}")),
-            McpTool::SendMessage { chat, text, .. } => {
+            McpTool::SendMessage {
+                chat,
+                text,
+                reply_to,
+            } => {
                 if self.mcp_locked.load(std::sync::atomic::Ordering::Relaxed) {
                     return Err("locked".to_owned());
                 }
@@ -10362,7 +10366,15 @@ impl Worker {
                     Ok(None) => Err("unknown chat".to_owned()),
                     Err(error) => Err(format!("chat could not be read: {error}")),
                     Ok(Some(_)) => {
-                        self.send_text(chat.clone(), text, None, Vec::new(), None);
+                        let target = reply_to.map(crate::model::ReplyTarget::from);
+                        if let Some(reply) = target.as_ref() {
+                            if self.quote_target(&chat, Some(reply)).is_err() {
+                                return Err(
+                                    "reply_to message is not available in this chat".to_owned()
+                                );
+                            }
+                        }
+                        self.send_text(chat.clone(), text, target, Vec::new(), None);
                         Ok(serde_json::json!({ "sent": true, "chat": chat }))
                     }
                 }
@@ -30750,6 +30762,33 @@ mod mcp_tests {
             [Event::SendRefused { unsent: Unsent::Text(text), reason: Refusal::Offline, .. }]
                 if text == "Halo"
         ));
+    }
+
+    #[tokio::test]
+    async fn send_message_quote_unknown_message_is_a_tool_error() {
+        let (mut worker, events, _inbox, _wa) = receipt_tests::worker();
+        worker.privacy_ready = true;
+        worker
+            .archive
+            .upsert_chat(&Chat::new(
+                receipt_tests::PEER.to_owned(),
+                "Fixture".to_owned(),
+            ))
+            .unwrap();
+        let result = ask(
+            &mut worker,
+            McpTool::SendMessage {
+                chat: receipt_tests::PEER.to_owned(),
+                text: "Halo".to_owned(),
+                reply_to: Some("tidak-ada".to_owned()),
+            },
+        )
+        .await;
+        assert_eq!(
+            result,
+            Err("reply_to message is not available in this chat".to_owned())
+        );
+        assert!(events.try_recv().is_err());
     }
 
     /// A locked chat stays out of the MCP reads, like it stays out of the
