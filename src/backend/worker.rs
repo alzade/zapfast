@@ -8306,19 +8306,7 @@ impl Worker {
                 }
             }
             Command::Composing { chat, composing } => {
-                let (Some(client), Some(jid)) = (self.client.clone(), Self::jid_of(&chat)) else {
-                    return;
-                };
-                tokio::spawn(async move {
-                    let result = if composing {
-                        client.chatstate().send_composing(&jid).await
-                    } else {
-                        client.chatstate().send_paused(&jid).await
-                    };
-                    if let Err(error) = result {
-                        log::debug!("chat state not sent: {error}");
-                    }
-                });
+                self.send_chatstate(self.client.clone(), &chat, composing);
             }
             Command::MarkRead { chat, receipts } => self.mark_read(chat, receipts),
             Command::MarkUnread(chat) => match self.archive.mark_unread(&chat) {
@@ -10465,7 +10453,14 @@ impl Worker {
                     }
                 }
             }
-            McpTool::SetTyping { .. } => Err("set_typing not implemented".to_owned()),
+            McpTool::SetTyping { chat, composing } => {
+                if self.mcp_locked.load(std::sync::atomic::Ordering::Relaxed) {
+                    return Err("locked".to_owned());
+                }
+                Ok(serde_json::json!({
+                    "ok": self.send_chatstate(self.connected_client(), &chat, composing),
+                }))
+            }
         }
     }
 
@@ -10909,6 +10904,28 @@ impl Worker {
             summary: row.content.summary(),
         };
         Ok(Some((context, shown)))
+    }
+
+    fn send_chatstate(
+        &self,
+        client: Option<std::sync::Arc<Client>>,
+        chat: &str,
+        composing: bool,
+    ) -> bool {
+        let (Some(client), Some(jid)) = (client, Self::jid_of(chat)) else {
+            return false;
+        };
+        tokio::spawn(async move {
+            let result = if composing {
+                client.chatstate().send_composing(&jid).await
+            } else {
+                client.chatstate().send_paused(&jid).await
+            };
+            if let Err(error) = result {
+                log::debug!("chat state not sent: {error}");
+            }
+        });
+        true
     }
 
     /// The client, only while its connection is up. The handle outlives a
@@ -31209,5 +31226,60 @@ mod mcp_tests {
             events.try_recv().is_err(),
             "nothing is sent or refused visibly"
         );
+    }
+
+    #[tokio::test]
+    async fn set_typing_offline_reports_not_sent_without_side_effects() {
+        let (mut worker, events, _inbox, _wa) = receipt_tests::worker();
+        let before = worker.archive.count_messages_for_test().unwrap();
+        let result = ask(
+            &mut worker,
+            McpTool::SetTyping {
+                chat: receipt_tests::PEER.to_owned(),
+                composing: true,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(result["ok"], false);
+        assert_eq!(worker.archive.count_messages_for_test().unwrap(), before);
+        assert!(events.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn set_typing_offline_paused_reports_not_sent_without_side_effects() {
+        let (mut worker, events, _inbox, _wa) = receipt_tests::worker();
+        let before = worker.archive.count_messages_for_test().unwrap();
+        let result = ask(
+            &mut worker,
+            McpTool::SetTyping {
+                chat: receipt_tests::PEER.to_owned(),
+                composing: false,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(result["ok"], false);
+        assert_eq!(worker.archive.count_messages_for_test().unwrap(), before);
+        assert!(events.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn set_typing_is_refused_while_mcp_locked() {
+        let (mut worker, _events, _inbox, _wa) = receipt_tests::worker();
+        let before = worker.archive.count_messages_for_test().unwrap();
+        worker
+            .mcp_locked
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let result = ask(
+            &mut worker,
+            McpTool::SetTyping {
+                chat: receipt_tests::PEER.to_owned(),
+                composing: false,
+            },
+        )
+        .await;
+        assert_eq!(result, Err("locked".to_owned()));
+        assert_eq!(worker.archive.count_messages_for_test().unwrap(), before);
     }
 }
