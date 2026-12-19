@@ -34,7 +34,13 @@ out. While the app lock is on, every call is refused.
 - `read_messages`: one chat's messages, newest page first. Reading marks
   nothing read and sends no receipts.
 - `search_messages`: messages in the archive matching a query.
-- `send_message`: sends a text message to one chat.
+- `send_message`: sends a text message to one chat. An optional `reply_to`
+  quotes a message, given as a message id from the same chat; the call fails
+  when that message is not available.
+- `set_typing`: takes a `chat` and a `composing` boolean and shows or clears
+  the typing indicator. It returns `{"ok": bool}`, which is `false` when the
+  account is offline or the chat is unknown. It marks no messages read and
+  sends no message.
 
 Every call may name an `account_id`; left out, it uses the account on
 screen.
