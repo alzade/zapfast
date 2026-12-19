@@ -44,7 +44,13 @@ pub enum McpTool {
     /// Messages matching a query.
     SearchMessages { query: String, limit: usize },
     /// Sends text to a chat.
-    SendMessage { chat: String, text: String },
+    SendMessage {
+        chat: String,
+        text: String,
+        reply_to: Option<String>,
+    },
+    /// Shows or clears the typing indicator in a chat.
+    SetTyping { chat: String, composing: bool },
 }
 
 /// One tool call: for a named account, or the active one when `None`.
@@ -415,6 +421,17 @@ fn parse_call(
             }
         }
     };
+    let reply_to = || -> Result<Option<String>, String> {
+        match arguments.get("reply_to") {
+            None => Ok(None),
+            Some(Value::String(id)) if !id.trim().is_empty() && id.chars().count() <= 128 => {
+                Ok(Some(id.clone()))
+            }
+            Some(_) => {
+                Err("reply_to must be a non-empty string of at most 128 characters".to_owned())
+            }
+        }
+    };
     let tool = match name {
         "list_chats" => McpTool::ListChats,
         "read_messages" => McpTool::ReadMessages {
@@ -429,6 +446,15 @@ fn parse_call(
         "send_message" => McpTool::SendMessage {
             chat: text("chat", 256)?,
             text: text("text", 4096)?,
+            reply_to: reply_to()?,
+        },
+        "set_typing" => McpTool::SetTyping {
+            chat: text("chat", 256)?,
+            composing: match arguments.get("composing") {
+                None => return Err("composing is required".to_owned()),
+                Some(Value::Bool(composing)) => *composing,
+                Some(_) => return Err("composing must be a boolean".to_owned()),
+            },
         },
         other => return Err(format!("unknown tool: {other}")),
     };
@@ -607,5 +633,52 @@ mod tests {
         assert!(!tokens_match("secret", "secre"));
         assert!(!tokens_match("secret", ""));
         assert!(!tokens_match("", "secret"));
+    }
+
+    #[test]
+    fn reply_to_parses_and_is_strict() {
+        let parsed = call(
+            "send_message",
+            json!({"chat": "c", "text": "hi", "reply_to": "m1"}),
+        )
+        .unwrap();
+        assert!(
+            matches!(parsed.tool, McpTool::SendMessage { reply_to: Some(ref id), .. } if id == "m1")
+        );
+        let tanpa = call("send_message", json!({"chat": "c", "text": "hi"})).unwrap();
+        assert!(matches!(
+            tanpa.tool,
+            McpTool::SendMessage { reply_to: None, .. }
+        ));
+        for bad in [
+            json!({"chat": "c", "text": "hi", "reply_to": 5}),
+            json!({"chat": "c", "text": "hi", "reply_to": "  "}),
+            json!({"chat": "c", "text": "hi", "reply_to": "x".repeat(129)}),
+        ] {
+            assert_eq!(
+                call("send_message", bad).unwrap_err(),
+                "reply_to must be a non-empty string of at most 128 characters"
+            );
+        }
+    }
+
+    #[test]
+    fn set_typing_parses_and_requires_boolean() {
+        let parsed = call("set_typing", json!({"chat": "c", "composing": true})).unwrap();
+        assert!(matches!(
+            parsed.tool,
+            McpTool::SetTyping {
+                composing: true,
+                ..
+            }
+        ));
+        assert_eq!(
+            call("set_typing", json!({"chat": "c"})).unwrap_err(),
+            "composing is required"
+        );
+        assert_eq!(
+            call("set_typing", json!({"chat": "c", "composing": "yes"})).unwrap_err(),
+            "composing must be a boolean"
+        );
     }
 }

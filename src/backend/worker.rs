@@ -10440,7 +10440,7 @@ impl Worker {
                 })
                 .map(messages)
                 .map_err(|error| format!("messages could not be searched: {error}")),
-            McpTool::SendMessage { chat, text } => {
+            McpTool::SendMessage { chat, text, .. } => {
                 if self.mcp_locked.load(std::sync::atomic::Ordering::Relaxed) {
                     return Err("locked".to_owned());
                 }
@@ -10453,6 +10453,7 @@ impl Worker {
                     }
                 }
             }
+            McpTool::SetTyping { .. } => Err("set_typing not implemented".to_owned()),
         }
     }
 
@@ -31059,6 +31060,7 @@ mod mcp_tests {
             McpTool::SendMessage {
                 chat: "999@s.whatsapp.net".to_owned(),
                 text: "Halo".to_owned(),
+                reply_to: None,
             },
         )
         .await;
@@ -31070,6 +31072,7 @@ mod mcp_tests {
             McpTool::SendMessage {
                 chat: receipt_tests::PEER.to_owned(),
                 text: "Halo".to_owned(),
+                reply_to: None,
             },
         )
         .await
@@ -31158,6 +31161,7 @@ mod mcp_tests {
             McpTool::SendMessage {
                 chat: receipt_tests::PEER.to_owned(),
                 text: "Halo".to_owned(),
+                reply_to: None,
             },
         )
         .await;
