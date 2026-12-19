@@ -35,7 +35,7 @@ $secretPatterns = @(
     'ZAPFAST_MCP_TOKEN\s*[:=]\s*\S+'
 )
 foreach ($pattern in $secretPatterns) {
-    $hits = git grep -I -n -E $pattern -- .
+    $hits = git grep -I -n -E -e $pattern -- .
     if ($LASTEXITCODE -eq 0 -and $hits) {
         throw "Kemungkinan rahasia di tracked files:`n$hits"
     }
