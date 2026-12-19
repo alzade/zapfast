@@ -39,7 +39,7 @@ out. While the app lock is on, every call is refused.
   when that message is not available.
 - `set_typing`: takes a `chat` and a `composing` boolean and shows or clears
   the typing indicator. It returns `{"ok": bool}`, which is `false` when the
-  account is offline or the chat is unknown. It marks no messages read and
+  account is offline or the chat id is not valid. It marks no messages read and
   sends no message.
 
 Every call may name an `account_id`; left out, it uses the account on
