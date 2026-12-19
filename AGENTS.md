@@ -751,6 +751,28 @@ egui pitfalls this code has already hit:
   transcript viewport (the chat header shares its layer) and opens
   `Popup::menu` itself, so the menu comes up anywhere on the message.
 
+## Integrasi CS KringKASIR (quote dan indikator mengetik)
+
+CS KringKASIR di `../cs` memakai MCP server ZapFast. Saat memperbarui ZapFast,
+pertahankan kontrak berikut agar fitur quote dan indikator mengetik tidak rusak.
+
+1. **`send_message`** menerima `chat`, `text`, dan opsional `reply_to` (id pesan
+   di chat yang sama). `reply_to` diterjemahkan menjadi
+   `crate::model::ReplyTarget` dan diteruskan ke `Worker::send_text`. Quote
+   diselesaikan dari arsip; bila pesan tidak tersedia, kembalikan tool error
+   yang jelas dan jangan kirim tanpa quote.
+2. **`set_typing`** adalah tool baru dengan argumen `chat` (string) dan
+   `composing` (boolean). `true` mengirim composing, `false` mengirim paused,
+   memakai `client.chatstate()`. Tool ini tidak mengirim read receipt dan tidak
+   menulis pesan.
+3. Nama tool dan bentuk argumen harus tetap kompatibel. Setiap perubahan wajib
+   memperbarui `tests/mcp.rs`, definisi tool, dan klien CS
+   (`cs/mcp_client.py`, `cs/tools/verify_mcp.py`).
+4. Jangan mencatat isi pesan, nomor telepon, token, atau kunci di log.
+
+Alur CS: `set_typing(true)` -> tunggu sesuai panjang teks -> `send_message`
+dengan `reply_to` pada bubble pertama -> `set_typing(false)`.
+
 ## Branches
 
 Use trunk-based development. Work on `main` and keep releasable work there.

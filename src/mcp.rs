@@ -423,9 +423,11 @@ fn parse_call(
     };
     let reply_to = || -> Result<Option<String>, String> {
         match arguments.get("reply_to") {
-            None => Ok(None),
-            Some(Value::String(id)) if !id.trim().is_empty() && id.chars().count() <= 128 => {
-                Ok(Some(id.clone()))
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(id))
+                if !id.trim().is_empty() && id.trim().chars().count() <= 128 =>
+            {
+                Ok(Some(id.trim().to_owned()))
             }
             Some(_) => {
                 Err("reply_to must be a non-empty string of at most 128 characters".to_owned())
@@ -650,6 +652,19 @@ mod tests {
             tanpa.tool,
             McpTool::SendMessage { reply_to: None, .. }
         ));
+        let null = call("send_message", json!({"chat": "c", "text": "hi", "reply_to": null})).unwrap();
+        assert!(matches!(
+            null.tool,
+            McpTool::SendMessage { reply_to: None, .. }
+        ));
+        let padded = call(
+            "send_message",
+            json!({"chat": "c", "text": "hi", "reply_to": " m1 "}),
+        )
+        .unwrap();
+        assert!(
+            matches!(padded.tool, McpTool::SendMessage { reply_to: Some(ref id), .. } if id == "m1")
+        );
         for bad in [
             json!({"chat": "c", "text": "hi", "reply_to": 5}),
             json!({"chat": "c", "text": "hi", "reply_to": "  "}),
