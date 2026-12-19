@@ -669,7 +669,11 @@ mod tests {
             tanpa.tool,
             McpTool::SendMessage { reply_to: None, .. }
         ));
-        let null = call("send_message", json!({"chat": "c", "text": "hi", "reply_to": null})).unwrap();
+        let null = call(
+            "send_message",
+            json!({"chat": "c", "text": "hi", "reply_to": null}),
+        )
+        .unwrap();
         assert!(matches!(
             null.tool,
             McpTool::SendMessage { reply_to: None, .. }
