@@ -526,9 +526,26 @@ fn tool_definitions() -> Vec<Tool> {
                 "properties": {
                     "chat": { "type": "string" },
                     "text": { "type": "string" },
+                    "reply_to": {
+                        "type": "string",
+                        "description": "Id of a message in the same chat to quote."
+                    },
                     "account_id": account
                 },
                 "required": ["chat", "text"]
+            }),
+        ),
+        tool(
+            "set_typing",
+            "Shows or clears the typing indicator in one chat.",
+            serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "chat": { "type": "string" },
+                    "composing": { "type": "boolean" },
+                    "account_id": account
+                },
+                "required": ["chat", "composing"]
             }),
         ),
     ]
