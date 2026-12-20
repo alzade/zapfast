@@ -4952,9 +4952,7 @@ impl Worker {
                 self.learn_source(&presence.source);
                 // Match WhatsApp: only other participants appear as typing,
                 // including when our presence arrives from a linked device.
-                if self.is_me(&self.canonical(&presence.source.sender)) {
-                    return;
-                }
+                let is_me = self.is_me(&self.canonical(&presence.source.sender));
                 let activity = match presence.state {
                     ChatActivity::Typing => Some(crate::model::ChatActivity::Typing),
                     ChatActivity::RecordingAudio => {
@@ -4962,7 +4960,13 @@ impl Worker {
                     }
                     _ => None,
                 };
-                log::info!("presence: inbound activity={activity:?}");
+                log::info!(
+                    "presence: inbound state={:?} activity={activity:?} is_me={is_me}",
+                    presence.state
+                );
+                if is_me {
+                    return;
+                }
                 self.emit(Event::Typing {
                     chat: self.canonical(&presence.source.chat),
                     sender: self.canonical(&presence.source.sender),
