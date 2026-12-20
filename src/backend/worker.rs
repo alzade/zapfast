@@ -111,6 +111,8 @@ fn loads_chat_history(sync_type: i32) -> bool {
 }
 /// Maximum attachment-preview dimension.
 const THUMBNAIL_SIDE: u32 = 96;
+/// Longest side of an image sent over MCP.
+const MAX_IMAGE_SIDE: u32 = 1600;
 /// WhatsApp's profile pictures are 640 pixels square.
 const PROFILE_PICTURE_SIDE: u32 = 640;
 /// Sticker download batch size for the picker.
@@ -10458,6 +10460,57 @@ impl Worker {
                 Ok(serde_json::json!({
                     "ok": self.send_chatstate(self.connected_client(), &chat, composing),
                 }))
+            }
+            McpTool::SendImage {
+                chat,
+                data,
+                mime,
+                caption,
+            } => {
+                use base64::Engine as _;
+
+                if self.mcp_locked.load(std::sync::atomic::Ordering::Relaxed) {
+                    return Err("locked".to_owned());
+                }
+                match self.archive.chat(&chat) {
+                    Ok(None) => Err("unknown chat".to_owned()),
+                    Err(error) => Err(format!("chat could not be read: {error}")),
+                    Ok(Some(_)) => {
+                        let bytes = base64::engine::general_purpose::STANDARD
+                            .decode(data.as_bytes())
+                            .map_err(|_| "data is not valid base64".to_owned())?;
+                        let format = match mime.as_str() {
+                            "image/png" => image::ImageFormat::Png,
+                            "image/jpeg" => image::ImageFormat::Jpeg,
+                            "image/webp" => image::ImageFormat::WebP,
+                            _ => return Err("data is not a valid image".to_owned()),
+                        };
+                        let decoded = image::load_from_memory_with_format(&bytes, format)
+                            .map_err(|_| "data is not a valid image".to_owned())?;
+                        let decoded = if decoded.width().max(decoded.height()) > MAX_IMAGE_SIDE {
+                            decoded.resize(
+                                MAX_IMAGE_SIDE,
+                                MAX_IMAGE_SIDE,
+                                image::imageops::FilterType::Triangle,
+                            )
+                        } else {
+                            decoded
+                        };
+                        let rgba = decoded.to_rgba8();
+                        let (width, height) = rgba.dimensions();
+                        self.send_pasted_image(
+                            chat.clone(),
+                            width,
+                            height,
+                            rgba.into_raw(),
+                            false,
+                            caption,
+                            Vec::new(),
+                            None,
+                        );
+                        Ok(serde_json::json!({ "sent": true, "chat": chat }))
+                    }
+                }
             }
         }
     }
@@ -31279,5 +31332,162 @@ mod mcp_tests {
         .await;
         assert_eq!(result, Err("locked".to_owned()));
         assert_eq!(worker.archive.count_messages_for_test().unwrap(), before);
+    }
+
+    fn png_base64(width: u32, height: u32) -> String {
+        use base64::Engine as _;
+        let image = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            width,
+            height,
+            image::Rgba([10, 20, 30, 255]),
+        ));
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .expect("fixture encodes");
+        base64::engine::general_purpose::STANDARD.encode(bytes.get_ref())
+    }
+
+    #[tokio::test]
+    async fn send_image_rejects_invalid_base64() {
+        let (mut worker, events, _inbox, _wa) = receipt_tests::worker();
+        worker
+            .archive
+            .upsert_chat(&Chat::new(
+                receipt_tests::PEER.to_owned(),
+                "Fixture".to_owned(),
+            ))
+            .unwrap();
+        let reply = ask(
+            &mut worker,
+            McpTool::SendImage {
+                chat: receipt_tests::PEER.to_owned(),
+                data: "not base64!!".to_owned(),
+                mime: "image/png".to_owned(),
+                caption: None,
+            },
+        )
+        .await;
+        assert_eq!(reply, Err("data is not valid base64".to_owned()));
+        assert!(events.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn send_image_unknown_chat_is_an_error() {
+        let (mut worker, events, _inbox, _wa) = receipt_tests::worker();
+        let reply = ask(
+            &mut worker,
+            McpTool::SendImage {
+                chat: "999@s.whatsapp.net".to_owned(),
+                data: png_base64(1, 1),
+                mime: "image/png".to_owned(),
+                caption: None,
+            },
+        )
+        .await;
+        assert_eq!(reply, Err("unknown chat".to_owned()));
+        assert!(events.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn send_image_rejects_data_that_is_not_an_image() {
+        let (mut worker, events, _inbox, _wa) = receipt_tests::worker();
+        worker
+            .archive
+            .upsert_chat(&Chat::new(
+                receipt_tests::PEER.to_owned(),
+                "Fixture".to_owned(),
+            ))
+            .unwrap();
+        let reply = ask(
+            &mut worker,
+            McpTool::SendImage {
+                chat: receipt_tests::PEER.to_owned(),
+                data: "aGVsbG8=".to_owned(),
+                mime: "image/png".to_owned(),
+                caption: None,
+            },
+        )
+        .await;
+        assert_eq!(reply, Err("data is not a valid image".to_owned()));
+        assert!(events.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn send_image_decodes_resizes_and_uses_the_pasted_image_path() {
+        let (mut worker, events, _inbox, _wa) = receipt_tests::worker();
+        worker
+            .archive
+            .upsert_chat(&Chat::new(
+                receipt_tests::PEER.to_owned(),
+                "Fixture".to_owned(),
+            ))
+            .unwrap();
+        let reply = ask(
+            &mut worker,
+            McpTool::SendImage {
+                chat: receipt_tests::PEER.to_owned(),
+                data: png_base64(2000, 1000),
+                mime: "image/png".to_owned(),
+                caption: Some("Look".to_owned()),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(reply["sent"], true);
+        assert_eq!(reply["chat"], receipt_tests::PEER);
+        let refused: Vec<_> = events
+            .try_iter()
+            .filter(|event| matches!(event, Event::SendRefused { .. }))
+            .collect();
+        match refused.as_slice() {
+            [
+                Event::SendRefused {
+                    unsent:
+                        Unsent::Image {
+                            width,
+                            height,
+                            rgba,
+                            view_once,
+                            caption,
+                        },
+                    reason: Refusal::Offline,
+                    ..
+                },
+            ] => {
+                assert_eq!((*width, *height), (1600, 800));
+                assert_eq!(rgba.len(), 1600 * 800 * 4);
+                assert!(!view_once);
+                assert_eq!(caption.as_deref(), Some("Look"));
+            }
+            other => panic!("expected the pasted image refusal, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn send_image_is_refused_while_mcp_locked() {
+        let (mut worker, events, _inbox, _wa) = receipt_tests::worker();
+        worker
+            .archive
+            .upsert_chat(&Chat::new(
+                receipt_tests::PEER.to_owned(),
+                "Fixture".to_owned(),
+            ))
+            .unwrap();
+        worker
+            .mcp_locked
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let reply = ask(
+            &mut worker,
+            McpTool::SendImage {
+                chat: receipt_tests::PEER.to_owned(),
+                data: png_base64(1, 1),
+                mime: "image/png".to_owned(),
+                caption: None,
+            },
+        )
+        .await;
+        assert_eq!(reply, Err("locked".to_owned()));
+        assert!(events.try_recv().is_err());
     }
 }

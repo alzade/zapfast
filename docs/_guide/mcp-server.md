@@ -37,6 +37,11 @@ out. While the app lock is on, every call is refused.
 - `send_message`: sends a text message to one chat. An optional `reply_to`
   quotes a message, given as a message id from the same chat; the call fails
   when that message is not available.
+- `send_image`: sends an image to one chat. `data` is the image file in
+  base64, at most 3,000,000 characters; `mime` is `image/png`, `image/jpeg`
+  or `image/webp`; and an optional `caption` is at most 200 characters.
+  Pictures with a side longer than 1600 pixels are scaled down. It returns
+  `{"sent": true, "chat": ...}` and marks nothing read.
 - `set_typing`: takes a `chat` and a `composing` boolean and shows or clears
   the typing indicator. It returns `{"ok": bool}`, which is `false` when the
   account is offline or the chat id is not valid. It marks no messages read and

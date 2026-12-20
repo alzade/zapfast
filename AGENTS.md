@@ -780,10 +780,11 @@ egui pitfalls this code has already hit:
   transcript viewport (the chat header shares its layer) and opens
   `Popup::menu` itself, so the menu comes up anywhere on the message.
 
-## Integrasi CS KringKASIR (quote dan indikator mengetik)
+## Integrasi CS KringKASIR (quote, indikator mengetik, dan gambar)
 
 CS KringKASIR di `../cs` memakai MCP server ZapFast. Saat memperbarui ZapFast,
-pertahankan kontrak berikut agar fitur quote dan indikator mengetik tidak rusak.
+pertahankan kontrak berikut agar fitur quote, indikator mengetik, dan kirim
+gambar tidak rusak.
 
 1. **`send_message`** menerima `chat`, `text`, dan opsional `reply_to` (id pesan
    di chat yang sama). `reply_to` diterjemahkan menjadi
@@ -794,13 +795,22 @@ pertahankan kontrak berikut agar fitur quote dan indikator mengetik tidak rusak.
    `composing` (boolean). `true` mengirim composing, `false` mengirim paused,
    memakai `client.chatstate()`. Tool ini tidak mengirim read receipt dan tidak
    menulis pesan.
-3. Nama tool dan bentuk argumen harus tetap kompatibel. Setiap perubahan wajib
+3. **`send_image`** menerima `chat`, `data` (base64 PNG/JPEG/WebP, maksimal
+   3.000.000 karakter), `mime` (`image/png`, `image/jpeg`, `image/webp`), dan
+   opsional `caption` (maksimal 200 karakter, tidak kosong bila ada). ZapFast
+   hanya menerima bytes, bukan path file. Worker memeriksa `mcp_locked`, chat
+   yang dikenal di arsip, men-decode base64 dan gambar, mengecilkan sisi
+   terlebar ke maksimal 1600 px, lalu memakai
+   `send_pasted_image(..., false, caption, Vec::new(), None)` tanpa `reply_to`.
+   Balasannya `{"sent": true, "chat": chat}`; tidak menandai pesan dibaca.
+4. Nama tool dan bentuk argumen harus tetap kompatibel. Setiap perubahan wajib
    memperbarui `tests/mcp.rs`, definisi tool, dan klien CS
    (`cs/mcp_client.py`, `cs/tools/verify_mcp.py`).
-4. Jangan mencatat isi pesan, nomor telepon, token, atau kunci di log.
+5. Jangan mencatat isi pesan, nomor telepon, token, atau kunci di log.
 
 Alur CS: `set_typing(true)` -> tunggu sesuai panjang teks -> `send_message`
-dengan `reply_to` pada bubble pertama -> `set_typing(false)`.
+dengan `reply_to` pada bubble pertama -> `set_typing(false)`. Bila ada gambar,
+setelah bubble teks dan jeda, kirim lewat `send_image` tanpa `reply_to`.
 
 ## Branches
 
