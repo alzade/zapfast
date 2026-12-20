@@ -1,6 +1,8 @@
 [advisories]
 yanked = "warn"
-# cargo-deny 0.20 defaults to scope "all"; keep unmaintained errors for direct dependencies only.
+# cargo-deny 0.20 defaults to scope "all"; keep unmaintained errors for direct
+# dependencies only. Transitive advisories hidden by this scope: atomic-polyfill,
+# chrono, paste, ttf-parser, zbus_names, zvariant, zvariant_derive.
 unmaintained = "workspace"
 
 [licenses]
