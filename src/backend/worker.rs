@@ -4952,25 +4952,19 @@ impl Worker {
                 self.learn_source(&presence.source);
                 // Match WhatsApp: only other participants appear as typing,
                 // including when our presence arrives from a linked device.
-                let is_me = self.is_me(&self.canonical(&presence.source.sender));
-                let activity = match presence.state {
-                    ChatActivity::Typing => Some(crate::model::ChatActivity::Typing),
-                    ChatActivity::RecordingAudio => {
-                        Some(crate::model::ChatActivity::RecordingAudio)
-                    }
-                    _ => None,
-                };
-                log::info!(
-                    "presence: inbound state={:?} activity={activity:?} is_me={is_me}",
-                    presence.state
-                );
-                if is_me {
+                if self.is_me(&self.canonical(&presence.source.sender)) {
                     return;
                 }
                 self.emit(Event::Typing {
                     chat: self.canonical(&presence.source.chat),
                     sender: self.canonical(&presence.source.sender),
-                    activity,
+                    activity: match presence.state {
+                        ChatActivity::Typing => Some(crate::model::ChatActivity::Typing),
+                        ChatActivity::RecordingAudio => {
+                            Some(crate::model::ChatActivity::RecordingAudio)
+                        }
+                        _ => None,
+                    },
                 });
             }
             E::Presence(presence) => {
@@ -11539,17 +11533,11 @@ impl Worker {
         if before.is_none()
             && ChatKind::from_id(&chat) == ChatKind::Direct
             && chat != self.me()
+            && let (Some(client), Some(jid)) = (self.connected_client(), Self::jid_of(&chat))
             && self.presence_subscribed.insert(chat.clone())
-            && let (Some(client), Some(jid)) = (self.client.clone(), Self::jid_of(&chat))
         {
-            log::info!(
-                "presence: subscribe diminta direct={}",
-                ChatKind::from_id(&chat) == ChatKind::Direct
-            );
             tokio::spawn(async move {
-                let result = client.presence().subscribe(jid).await;
-                log::info!("presence: subscribe result ok={}", result.is_ok());
-                if let Err(error) = result {
+                if let Err(error) = client.presence().subscribe(jid).await {
                     log::debug!("presence not subscribed: {error}");
                 }
             });
