@@ -105,7 +105,8 @@ async fn tools_list_and_call_round_trip() {
             "read_messages",
             "search_messages",
             "send_message",
-            "set_typing"
+            "set_typing",
+            "send_image"
         ]
     );
     let send = listed
@@ -141,6 +142,27 @@ async fn tools_list_and_call_round_trip() {
     assert_eq!(
         typing_props.get("composing").unwrap().get("type").unwrap(),
         "boolean"
+    );
+    let image = listed
+        .tools
+        .iter()
+        .find(|tool| tool.name == "send_image")
+        .unwrap();
+    let image_schema = image.input_schema.as_ref();
+    let image_props = image_schema.get("properties").unwrap();
+    for property in ["chat", "data", "mime", "caption"] {
+        assert_eq!(
+            image_props.get(property).unwrap().get("type").unwrap(),
+            "string"
+        );
+    }
+    assert_eq!(
+        image_props.get("mime").unwrap().get("enum").unwrap(),
+        &json!(["image/png", "image/jpeg", "image/webp"])
+    );
+    assert_eq!(
+        image_schema.get("required").unwrap(),
+        &json!(["chat", "data", "mime"])
     );
 
     let result = client

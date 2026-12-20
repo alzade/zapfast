@@ -51,6 +51,13 @@ pub enum McpTool {
     },
     /// Shows or clears the typing indicator in a chat.
     SetTyping { chat: String, composing: bool },
+    /// Sends an image to a chat.
+    SendImage {
+        chat: String,
+        data: String,
+        mime: String,
+        caption: Option<String>,
+    },
 }
 
 /// One tool call: for a named account, or the active one when `None`.
@@ -344,7 +351,7 @@ impl ServerHandler for Handler {
             Err(message) => return Ok(tool_error(message)),
         };
         let timeout = match &call.tool {
-            McpTool::SendMessage { .. } => SEND_TIMEOUT,
+            McpTool::SendMessage { .. } | McpTool::SendImage { .. } => SEND_TIMEOUT,
             _ => READ_TIMEOUT,
         };
         let answer = self.bridge.submit(call);
@@ -434,6 +441,19 @@ fn parse_call(
             }
         }
     };
+    let caption = || -> Result<Option<String>, String> {
+        match arguments.get("caption") {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(caption))
+                if !caption.trim().is_empty() && caption.chars().count() <= 200 =>
+            {
+                Ok(Some(caption.trim().to_owned()))
+            }
+            Some(_) => {
+                Err("caption must be a non-empty string of at most 200 characters".to_owned())
+            }
+        }
+    };
     let tool = match name {
         "list_chats" => McpTool::ListChats,
         "read_messages" => McpTool::ReadMessages {
@@ -458,6 +478,18 @@ fn parse_call(
                 Some(_) => return Err("composing must be a boolean".to_owned()),
             },
         },
+        "send_image" => {
+            let mime = text("mime", 32)?;
+            if !matches!(mime.as_str(), "image/png" | "image/jpeg" | "image/webp") {
+                return Err("mime must be image/png, image/jpeg, or image/webp".to_owned());
+            }
+            McpTool::SendImage {
+                chat: text("chat", 256)?,
+                data: text("data", 3_000_000)?,
+                mime,
+                caption: caption()?,
+            }
+        }
         other => return Err(format!("unknown tool: {other}")),
     };
     Ok(McpCall { account, tool })
@@ -546,6 +578,27 @@ fn tool_definitions() -> Vec<Tool> {
                     "account_id": account
                 },
                 "required": ["chat", "composing"]
+            }),
+        ),
+        tool(
+            "send_image",
+            "Sends an image to one chat of the account.",
+            serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "chat": { "type": "string" },
+                    "data": {
+                        "type": "string",
+                        "description": "The image file in base64."
+                    },
+                    "mime": {
+                        "type": "string",
+                        "enum": ["image/png", "image/jpeg", "image/webp"]
+                    },
+                    "caption": { "type": "string" },
+                    "account_id": account
+                },
+                "required": ["chat", "data", "mime"]
             }),
         ),
     ]
@@ -716,5 +769,87 @@ mod tests {
             call("set_typing", json!({"chat": "c", "composing": "yes"})).unwrap_err(),
             "composing must be a boolean"
         );
+    }
+
+    #[test]
+    fn send_image_parses_allowed_mimes_and_requires_data() {
+        for mime in ["image/png", "image/jpeg", "image/webp"] {
+            let parsed = call(
+                "send_image",
+                json!({
+                    "chat": "1@s.whatsapp.net",
+                    "data": "aGVsbG8=",
+                    "mime": mime,
+                    "caption": "Look"
+                }),
+            )
+            .unwrap_or_else(|error| panic!("{mime} should be accepted: {error}"));
+            assert_eq!(parsed.account, None);
+            assert_eq!(
+                parsed.tool,
+                McpTool::SendImage {
+                    chat: "1@s.whatsapp.net".to_owned(),
+                    data: "aGVsbG8=".to_owned(),
+                    mime: mime.to_owned(),
+                    caption: Some("Look".to_owned()),
+                }
+            );
+        }
+        let without_caption = call(
+            "send_image",
+            json!({"chat": "c", "data": "aGVsbG8=", "mime": "image/png"}),
+        )
+        .unwrap();
+        assert_eq!(
+            without_caption.tool,
+            McpTool::SendImage {
+                chat: "c".to_owned(),
+                data: "aGVsbG8=".to_owned(),
+                mime: "image/png".to_owned(),
+                caption: None,
+            }
+        );
+        let null_caption = call(
+            "send_image",
+            json!({"chat": "c", "data": "aGVsbG8=", "mime": "image/png", "caption": null}),
+        )
+        .unwrap();
+        assert!(matches!(
+            null_caption.tool,
+            McpTool::SendImage { caption: None, .. }
+        ));
+    }
+
+    #[test]
+    fn send_image_rejects_bad_mime_data_and_caption() {
+        for mime in ["image/gif", "image/svg+xml", "text/plain", ""] {
+            let error = call(
+                "send_image",
+                json!({"chat": "c", "data": "aGVsbG8=", "mime": mime}),
+            )
+            .unwrap_err();
+            assert!(error.contains("mime"), "{mime}: {error}");
+        }
+        for arguments in [
+            json!({"chat": "c", "mime": "image/png"}),
+            json!({"chat": "c", "data": "", "mime": "image/png"}),
+            json!({"chat": "c", "data": "x".repeat(3_000_001), "mime": "image/png"}),
+        ] {
+            let error = call("send_image", arguments).unwrap_err();
+            assert!(error.contains("data"), "{error}");
+        }
+        for caption in [json!(5), json!(""), json!("  "), json!("x".repeat(201))] {
+            let error = call(
+                "send_image",
+                json!({
+                    "chat": "c",
+                    "data": "aGVsbG8=",
+                    "mime": "image/png",
+                    "caption": caption
+                }),
+            )
+            .unwrap_err();
+            assert!(error.contains("caption"), "{error}");
+        }
     }
 }
