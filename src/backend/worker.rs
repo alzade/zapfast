@@ -5034,16 +5034,18 @@ impl Worker {
                 if self.is_me(&self.canonical(&presence.source.sender)) {
                     return;
                 }
+                let activity = match presence.state {
+                    ChatActivity::Typing => Some(crate::model::ChatActivity::Typing),
+                    ChatActivity::RecordingAudio => {
+                        Some(crate::model::ChatActivity::RecordingAudio)
+                    }
+                    _ => None,
+                };
+                log::info!("presence: inbound activity={activity:?}");
                 self.emit(Event::Typing {
                     chat: self.canonical(&presence.source.chat),
                     sender: self.canonical(&presence.source.sender),
-                    activity: match presence.state {
-                        ChatActivity::Typing => Some(crate::model::ChatActivity::Typing),
-                        ChatActivity::RecordingAudio => {
-                            Some(crate::model::ChatActivity::RecordingAudio)
-                        }
-                        _ => None,
-                    },
+                    activity,
                 });
             }
             E::Presence(presence) => {
@@ -11622,8 +11624,14 @@ impl Worker {
             && self.presence_subscribed.insert(chat.clone())
             && let (Some(client), Some(jid)) = (self.client.clone(), Self::jid_of(&chat))
         {
+            log::info!(
+                "presence: subscribe diminta direct={}",
+                ChatKind::from_id(&chat) == ChatKind::Direct
+            );
             tokio::spawn(async move {
-                if let Err(error) = client.presence().subscribe(jid).await {
+                let result = client.presence().subscribe(jid).await;
+                log::info!("presence: subscribe result ok={}", result.is_ok());
+                if let Err(error) = result {
                     log::debug!("presence not subscribed: {error}");
                 }
             });
