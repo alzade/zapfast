@@ -157,6 +157,27 @@ async fn tools_list_and_call_round_trip() {
         );
     }
     assert_eq!(
+        image_props.get("data").unwrap().get("maxLength").unwrap(),
+        &json!(3_000_000)
+    );
+    assert_eq!(
+        image_props
+            .get("caption")
+            .unwrap()
+            .get("maxLength")
+            .unwrap(),
+        &json!(200)
+    );
+    assert!(
+        image_props
+            .get("caption")
+            .unwrap()
+            .get("description")
+            .and_then(|description| description.as_str())
+            .is_some_and(|description| !description.is_empty()),
+        "caption must carry a description"
+    );
+    assert_eq!(
         image_props.get("mime").unwrap().get("enum").unwrap(),
         &json!(["image/png", "image/jpeg", "image/webp"])
     );

@@ -445,7 +445,7 @@ fn parse_call(
         match arguments.get("caption") {
             None | Some(Value::Null) => Ok(None),
             Some(Value::String(caption))
-                if !caption.trim().is_empty() && caption.chars().count() <= 200 =>
+                if !caption.trim().is_empty() && caption.trim().chars().count() <= 200 =>
             {
                 Ok(Some(caption.trim().to_owned()))
             }
@@ -589,13 +589,18 @@ fn tool_definitions() -> Vec<Tool> {
                     "chat": { "type": "string" },
                     "data": {
                         "type": "string",
-                        "description": "The image file in base64."
+                        "description": "The image file in base64.",
+                        "maxLength": 3_000_000
                     },
                     "mime": {
                         "type": "string",
                         "enum": ["image/png", "image/jpeg", "image/webp"]
                     },
-                    "caption": { "type": "string" },
+                    "caption": {
+                        "type": "string",
+                        "description": "Optional caption, at most 200 characters.",
+                        "maxLength": 200
+                    },
                     "account_id": account
                 },
                 "required": ["chat", "data", "mime"]
@@ -818,6 +823,32 @@ mod tests {
             null_caption.tool,
             McpTool::SendImage { caption: None, .. }
         ));
+    }
+
+    #[test]
+    fn send_image_caption_is_measured_after_trimming() {
+        let padded = format!("  {}  ", "x".repeat(200));
+        let parsed = call(
+            "send_image",
+            json!({"chat": "c", "data": "aGVsbG8=", "mime": "image/png", "caption": padded}),
+        )
+        .unwrap();
+        assert_eq!(
+            parsed.tool,
+            McpTool::SendImage {
+                chat: "c".to_owned(),
+                data: "aGVsbG8=".to_owned(),
+                mime: "image/png".to_owned(),
+                caption: Some("x".repeat(200)),
+            }
+        );
+        let overlong = format!("  {}  ", "x".repeat(201));
+        let error = call(
+            "send_image",
+            json!({"chat": "c", "data": "aGVsbG8=", "mime": "image/png", "caption": overlong}),
+        )
+        .unwrap_err();
+        assert!(error.contains("caption"), "{error}");
     }
 
     #[test]
