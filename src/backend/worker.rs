@@ -113,6 +113,12 @@ fn loads_chat_history(sync_type: i32) -> bool {
 const THUMBNAIL_SIDE: u32 = 96;
 /// Longest side of an image sent over MCP.
 const MAX_IMAGE_SIDE: u32 = 1600;
+/// Longest side an MCP image may declare before decoding.
+const MAX_IMAGE_SOURCE_SIDE: u32 = 8192;
+/// Largest decoded allocation an MCP image may need.
+const MAX_IMAGE_DECODE_BYTES: u64 = 64 * 1024 * 1024;
+/// Refusal for an MCP image past the decode limits.
+const IMAGE_TOO_LARGE_ERROR: &str = "image is too large (max 8192 px per side and 64 MiB decoded)";
 /// WhatsApp's profile pictures are 640 pixels square.
 const PROFILE_PICTURE_SIDE: u32 = 640;
 /// Sticker download batch size for the picker.
@@ -10483,10 +10489,25 @@ impl Worker {
                             "image/png" => image::ImageFormat::Png,
                             "image/jpeg" => image::ImageFormat::Jpeg,
                             "image/webp" => image::ImageFormat::WebP,
-                            _ => return Err("data is not a valid image".to_owned()),
+                            _ => {
+                                return Err(
+                                    "mime must be image/png, image/jpeg, or image/webp".to_owned()
+                                );
+                            }
                         };
-                        let decoded = image::load_from_memory_with_format(&bytes, format)
-                            .map_err(|_| "data is not a valid image".to_owned())?;
+                        let mut reader = image::ImageReader::with_format(
+                            std::io::Cursor::new(bytes.as_slice()),
+                            format,
+                        );
+                        let mut limits = image::Limits::default();
+                        limits.max_image_width = Some(MAX_IMAGE_SOURCE_SIDE);
+                        limits.max_image_height = Some(MAX_IMAGE_SOURCE_SIDE);
+                        limits.max_alloc = Some(MAX_IMAGE_DECODE_BYTES);
+                        reader.limits(limits);
+                        let decoded = reader.decode().map_err(|error| match error {
+                            image::ImageError::Limits(_) => IMAGE_TOO_LARGE_ERROR.to_owned(),
+                            _ => "data is not a valid image".to_owned(),
+                        })?;
                         let decoded = if decoded.width().max(decoded.height()) > MAX_IMAGE_SIDE {
                             decoded.resize(
                                 MAX_IMAGE_SIDE,
@@ -31334,8 +31355,7 @@ mod mcp_tests {
         assert_eq!(worker.archive.count_messages_for_test().unwrap(), before);
     }
 
-    fn png_base64(width: u32, height: u32) -> String {
-        use base64::Engine as _;
+    fn png_bytes(width: u32, height: u32) -> Vec<u8> {
         let image = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
             width,
             height,
@@ -31345,7 +31365,29 @@ mod mcp_tests {
         image
             .write_to(&mut bytes, image::ImageFormat::Png)
             .expect("fixture encodes");
-        base64::engine::general_purpose::STANDARD.encode(bytes.get_ref())
+        bytes.into_inner()
+    }
+
+    fn png_base64(width: u32, height: u32) -> String {
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD.encode(png_bytes(width, height))
+    }
+
+    /// `png` with its IHDR patched to claim another size, and a valid CRC:
+    /// a few bytes that decode to gigabytes.
+    fn png_claiming(png: &[u8], width: u32, height: u32) -> Vec<u8> {
+        let mut out = png.to_vec();
+        out[16..20].copy_from_slice(&width.to_be_bytes());
+        out[20..24].copy_from_slice(&height.to_be_bytes());
+        let crc = !out[12..29].iter().fold(!0u32, |mut crc, &byte| {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                crc = (crc >> 1) ^ (0xedb8_8320 & 0u32.wrapping_sub(crc & 1));
+            }
+            crc
+        });
+        out[29..33].copy_from_slice(&crc.to_be_bytes());
+        out
     }
 
     #[tokio::test]
@@ -31410,6 +31452,70 @@ mod mcp_tests {
         )
         .await;
         assert_eq!(reply, Err("data is not a valid image".to_owned()));
+        assert!(events.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn send_image_rejects_huge_dimensions_before_decoding() {
+        use base64::Engine as _;
+        let (mut worker, events, _inbox, _wa) = receipt_tests::worker();
+        worker
+            .archive
+            .upsert_chat(&Chat::new(
+                receipt_tests::PEER.to_owned(),
+                "Fixture".to_owned(),
+            ))
+            .unwrap();
+        let started = std::time::Instant::now();
+        for (width, height) in [(60_000, 60_000), (5000, 5000)] {
+            let bomb = png_claiming(&png_bytes(8, 8), width, height);
+            let reply = ask(
+                &mut worker,
+                McpTool::SendImage {
+                    chat: receipt_tests::PEER.to_owned(),
+                    data: base64::engine::general_purpose::STANDARD.encode(&bomb),
+                    mime: "image/png".to_owned(),
+                    caption: None,
+                },
+            )
+            .await;
+            assert_eq!(
+                reply,
+                Err("image is too large (max 8192 px per side and 64 MiB decoded)".to_owned()),
+                "{width}x{height}"
+            );
+        }
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "bombs must be rejected before decoding pixels"
+        );
+        assert!(events.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn send_image_rejects_unknown_mime_with_a_distinct_error() {
+        let (mut worker, events, _inbox, _wa) = receipt_tests::worker();
+        worker
+            .archive
+            .upsert_chat(&Chat::new(
+                receipt_tests::PEER.to_owned(),
+                "Fixture".to_owned(),
+            ))
+            .unwrap();
+        let reply = ask(
+            &mut worker,
+            McpTool::SendImage {
+                chat: receipt_tests::PEER.to_owned(),
+                data: png_base64(1, 1),
+                mime: "image/gif".to_owned(),
+                caption: None,
+            },
+        )
+        .await;
+        assert_eq!(
+            reply,
+            Err("mime must be image/png, image/jpeg, or image/webp".to_owned())
+        );
         assert!(events.try_recv().is_err());
     }
 
