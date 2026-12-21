@@ -10978,13 +10978,29 @@ impl Worker {
         Ok(Some((context, shown)))
     }
 
+    /// The address a chat state goes to: the privacy id WhatsApp knows the
+    /// contact by, when one is known, since presence on the phone-number
+    /// address is ignored for such contacts.
+    fn chatstate_jid(&self, chat: &str) -> Option<Jid> {
+        let jid = Self::jid_of(chat)?;
+        if jid.is_lid() {
+            return Some(jid);
+        }
+        let user = jid.user_base();
+        self.lid_to_pn
+            .iter()
+            .find_map(|(lid, pn)| (pn == user).then_some(lid))
+            .and_then(|lid| format!("{lid}@lid").parse::<Jid>().ok())
+            .or(Some(jid))
+    }
+
     fn send_chatstate(
         &self,
         client: Option<std::sync::Arc<Client>>,
         chat: &str,
         composing: bool,
     ) -> bool {
-        let (Some(client), Some(jid)) = (client, Self::jid_of(chat)) else {
+        let (Some(client), Some(jid)) = (client, self.chatstate_jid(chat)) else {
             return false;
         };
         tokio::spawn(async move {
@@ -31353,6 +31369,26 @@ mod mcp_tests {
         .await;
         assert_eq!(result, Err("locked".to_owned()));
         assert_eq!(worker.archive.count_messages_for_test().unwrap(), before);
+    }
+
+    /// A chat state goes to the privacy id when WhatsApp knows the contact by
+    /// one: presence on the phone-number address is ignored for such contacts.
+    #[test]
+    fn a_chat_state_goes_to_the_privacy_id_when_it_is_known() {
+        let (mut worker, _events, _inbox, _wa) = receipt_tests::worker();
+        worker
+            .lid_to_pn
+            .insert("200000000000001".to_owned(), "15550001111".to_owned());
+        let mapped = worker
+            .chatstate_jid("15550001111@s.whatsapp.net")
+            .expect("a jid");
+        assert!(mapped.is_lid());
+        assert_eq!(mapped.user_base(), "200000000000001");
+        let plain = worker
+            .chatstate_jid("15550002222@s.whatsapp.net")
+            .expect("a jid");
+        assert!(!plain.is_lid());
+        assert_eq!(plain.user_base(), "15550002222");
     }
 
     fn png_bytes(width: u32, height: u32) -> Vec<u8> {
