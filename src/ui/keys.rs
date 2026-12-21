@@ -2626,6 +2626,7 @@ mod tests {
     fn shifted_digits_lead_to_the_chats_and_the_calls() {
         let (_root, mut app, ids) = app_with_chats(2);
         app.link = crate::backend::LinkStatus::Connected;
+        app.account_mut().settings.calls_enabled = true;
         let ctx = egui::Context::default();
         let shifted = |app: &mut App, key: Key, physical: Key| {
             app.actions.clear();
@@ -3017,6 +3018,7 @@ mod tests {
     fn the_messages_shortcut_and_the_rail_keys_stay_apart() {
         let (_root, mut app, ids) = app_with_chats(2);
         app.link = crate::backend::LinkStatus::Connected;
+        app.account_mut().settings.calls_enabled = true;
         app.open_chat = Some(ids[0].clone());
         let ctx = egui::Context::default();
         let messages = if cfg!(target_os = "macos") {

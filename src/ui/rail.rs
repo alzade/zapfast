@@ -128,6 +128,7 @@ impl Destination {
     /// archived and Locked while chats are locked, as their chips used to.
     pub fn offered(self, app: &App) -> bool {
         match self {
+            Self::Calls => app.account().settings.calls_enabled,
             Self::AllUnread => app.offers_all_unread(),
             Self::Archived => app.archived_count() > 0 || app.show_archived,
             Self::Locked => app.locked_count() > 0 || app.locked_folder_open(),
@@ -138,6 +139,11 @@ impl Destination {
     /// The actions that bring the window here. None of the destinations is
     /// a toggle but Settings, whose button closes it again as Escape does.
     pub fn actions(self, app: &App) -> Vec<Action> {
+        // Calls off: the destination is hidden, and its shortcut must not
+        // reach the page or move anything else either.
+        if self == Self::Calls && !app.account().settings.calls_enabled {
+            return Vec::new();
+        }
         let mut actions = Vec::new();
         // Every other destination but Settings leaves every account's
         // unread chats, which are not a toggle either.
@@ -271,12 +277,15 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, hidden: bool) {
         .filter(|destination| destination.offered(app))
         .collect();
         let foot = bottom.len() as f32 * (PLATE + GAP) + GAP + AVATAR + GAP;
-        let top = [
+        let top: Vec<Destination> = [
             Destination::Chats,
             Destination::Calls,
             Destination::Updates,
             Destination::Communities,
-        ];
+        ]
+        .into_iter()
+        .filter(|destination| destination.offered(app))
+        .collect();
         let minimum = top.len() as f32 * PLATE
             + (top.len() - 1) as f32 * GAP
             + foot
@@ -542,12 +551,29 @@ mod tests {
 
     fn app() -> (tempfile::TempDir, App) {
         let root = tempfile::tempdir().unwrap();
-        let app = App::headless(
+        let mut app = App::headless(
             crate::paths::AppDirs::under(root.path()),
             crate::settings::Settings::default(),
         )
         .0;
+        // Every destination offered; `calls_off_hides_the_destination_and_its_actions`
+        // turns calls off.
+        app.account_mut().settings.calls_enabled = true;
         (root, app)
+    }
+
+    /// With calls off, the Calls destination is hidden and its shortcut does
+    /// nothing, not even leaving the all-unread list.
+    #[test]
+    fn calls_off_hides_the_destination_and_its_actions() {
+        let (_root, mut app) = app();
+        app.account_mut().settings.calls_enabled = false;
+        assert!(!Destination::Calls.offered(&app));
+        assert!(Destination::Calls.actions(&app).is_empty());
+        app.show_all_unread = true;
+        assert!(Destination::Calls.actions(&app).is_empty());
+        app.account_mut().settings.calls_enabled = true;
+        assert!(Destination::Calls.offered(&app));
     }
 
     #[test]

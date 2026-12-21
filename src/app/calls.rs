@@ -379,6 +379,9 @@ impl App {
     /// and the worker's updates move it on once its offer is out. A group's
     /// chat starts a call in the group, drawn as a group call from the start.
     fn place_call(&mut self, chat: ChatId, video: bool) {
+        if !self.account().settings.calls_enabled {
+            return;
+        }
         if self.blocklist.contains(&chat) {
             self.toast_error(crate::i18n::gettext(
                 self.locale,
@@ -407,6 +410,9 @@ impl App {
     /// Joins a call link from a message: drawn as connecting in this same
     /// frame, as a placed call is, while the worker asks to be let in.
     pub(super) fn join_call_link(&mut self, token: String, video: bool) {
+        if !self.account().settings.calls_enabled {
+            return;
+        }
         if self.call_live() {
             self.toast_error(crate::i18n::gettext(
                 self.locale,
@@ -787,6 +793,8 @@ mod tests {
     /// A window with one account whose commands a test can read.
     fn app(directory: &std::path::Path) -> (App, tokio::sync::mpsc::UnboundedReceiver<Command>) {
         let mut app = App::headless(AppDirs::under(directory), Settings::default()).0;
+        // These tests exercise calls, so the account offers them.
+        app.account_mut().settings.calls_enabled = true;
         let (backend, commands) = Backend::recording();
         app.backend = backend;
         app.chats.push(Chat::new(ADA.into(), "Ada".into()));

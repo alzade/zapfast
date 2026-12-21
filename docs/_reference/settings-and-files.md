@@ -247,6 +247,10 @@ Settings opens.
   as on the phone. Group receipts and voice-message played receipts are
   unaffected.
 - **Show when you are typing**: send typing and recording state.
+- **Calls**: off by default. While off, ZapFast hides the Calls page and every
+  call button, and refuses incoming calls to the caller. Turning it on brings
+  them back; a call already up is not cut. Separate from the **Calls** entry
+  below, which is your WhatsApp account privacy for who may call you.
 - **Last seen**, **Online**, **Profile photo**, **About**, **Groups**, **Read
   receipts**, **Calls**: your WhatsApp account privacy, stored on WhatsApp's
   servers and shared with your phone. They can be changed while connected.

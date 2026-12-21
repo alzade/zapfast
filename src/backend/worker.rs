@@ -1459,6 +1459,7 @@ pub async fn run(
         poll_history: Default::default(),
         poll_sending: HashSet::new(),
         prefetch: prefetch::State::default(),
+        calls_enabled: false,
         chat_export: chat_export::State::default(),
         older_serial: 0,
         late_older: VecDeque::new(),
@@ -1950,6 +1951,9 @@ struct Worker {
     link_watch: link_watch::LinkWatch,
     /// Serial background phone-history prefetch.
     prefetch: prefetch::State,
+    /// Whether calls are offered at all: incoming offers are refused and
+    /// nothing can be placed while off.
+    calls_enabled: bool,
     chat_export: chat_export::State,
     /// Numbers phone-history requests, so a send result or a late answer is
     /// matched to the request it belongs to rather than to whichever request
@@ -8394,6 +8398,7 @@ impl Worker {
             Command::SetHistoryPrefetch { on, focused } => {
                 self.prefetch.configure(on, focused);
             }
+            Command::SetCallsEnabled { on } => self.calls_enabled = on,
             Command::LoadUntil { chat, id, before } => self.load_until(chat, id, before),
             Command::SearchMessages { query } => self.search_messages(query),
             Command::SearchChatMessages {
@@ -23106,6 +23111,8 @@ mod receipt_tests {
             poll_history: Default::default(),
             poll_sending: HashSet::new(),
             prefetch: prefetch::State::default(),
+            // A normally operating worker; the calls tests turn it off.
+            calls_enabled: true,
             chat_export: chat_export::State::default(),
             older_serial: 0,
             late_older: VecDeque::new(),

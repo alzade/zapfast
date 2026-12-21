@@ -8002,6 +8002,24 @@ impl App {
         }
     }
 
+    /// Tells each account's worker whether calls are offered. Sent only when
+    /// it changes, so it can run every frame. The Calls page closes when the
+    /// account on screen turns calls off.
+    fn sync_calls(&mut self) {
+        for account in &mut self.accounts {
+            let wanted = account.settings.calls_enabled;
+            if account.calls_sent != Some(wanted) {
+                account
+                    .backend
+                    .send(Command::SetCallsEnabled { on: wanted });
+                account.calls_sent = Some(wanted);
+            }
+        }
+        if self.page == Page::Calls && !self.account().settings.calls_enabled {
+            self.page = Page::Chats;
+        }
+    }
+
     /// Starts, restarts, or stops the local MCP server as the settings say,
     /// making its token the first time it is switched on. Sent only when it
     /// changes, like `sync_prefetch`.
@@ -11802,6 +11820,7 @@ impl App {
         self.apply_actions(ctx);
         self.sync_chat_export_permission();
         self.sync_prefetch();
+        self.sync_calls();
         self.sync_mcp();
         self.hold_media();
         self.follow_receipts();
@@ -16809,6 +16828,39 @@ mod tests {
         assert!(
             !app.accounts[0].settings.history_prefetch,
             "the other account keeps its own switch"
+        );
+    }
+
+    /// Calls are each account's own switch, and the worker hears only changes.
+    #[test]
+    fn calls_setting_reaches_each_worker_once_per_change() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, mut commands) = two_accounts(directory.path());
+        let mut sent = || -> Vec<bool> {
+            std::iter::from_fn(|| commands.try_recv().ok())
+                .filter_map(|command| match command {
+                    Command::SetCallsEnabled { on } => Some(on),
+                    _ => None,
+                })
+                .collect()
+        };
+        app.sync_calls();
+        assert_eq!(sent(), [false], "off by default");
+        app.sync_calls();
+        assert!(sent().is_empty(), "nothing changed, nothing sent");
+
+        app.accounts[1].settings.calls_enabled = true;
+        app.sync_calls();
+        assert_eq!(sent(), [true]);
+        assert!(!app.accounts[0].settings.calls_enabled);
+
+        app.page = Page::Calls;
+        app.accounts[1].settings.calls_enabled = false;
+        app.sync_calls();
+        assert_eq!(
+            app.page,
+            Page::Chats,
+            "the Calls page closes when calls turn off"
         );
     }
 

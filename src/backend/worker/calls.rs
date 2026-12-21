@@ -231,6 +231,10 @@ impl Worker {
         generation: u64,
         cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     ) {
+        if !self.calls_enabled {
+            log::warn!("[CALL] refusing to start a call: calls are off");
+            return;
+        }
         if crate::model::ChatKind::from_id(&chat) == crate::model::ChatKind::Group {
             if !calls::group_calls_enabled() {
                 // The interface offers no button for it; the worker is the boundary all the same.
@@ -404,6 +408,10 @@ impl Worker {
         generation: u64,
         cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     ) {
+        if !self.calls_enabled {
+            log::warn!("[CALL] not joining a call link: calls are off");
+            return;
+        }
         let mut placing = CallUpdate::placing(generation, String::new(), video);
         placing.group = Some(calls::GroupCall {
             link: true,
@@ -813,6 +821,21 @@ impl Worker {
             return;
         }
         if !calls::is_offer(action) {
+            return;
+        }
+        if !self.calls_enabled {
+            // Refused to the caller with a real `<reject>`, as a second offer is, so the
+            // other side stops ringing instead of waiting for its protocol timeout.
+            match self.client.as_ref() {
+                Some(client) => {
+                    if let Err(error) = client.voip().reject(incoming).await {
+                        log::warn!(
+                            "[CALL] a call could not be refused while calls are off: {error}"
+                        );
+                    }
+                }
+                None => log::warn!("[CALL] no client to refuse a call with while calls are off"),
+            }
             return;
         }
         // A group call this device cannot join yet rings on the phone alone. Nothing goes back to
@@ -1944,6 +1967,76 @@ mod tests {
         assert!(events.iter().any(
             |event| matches!(event, Event::Error(message) if message == calls::CALL_LINKS_OFF)
         ));
+    }
+
+    /// With calls off, an offer is refused before it rings: no call screen, no
+    /// phone-only notice, and the worker stays free.
+    #[tokio::test]
+    async fn offer_is_refused_when_calls_are_disabled() {
+        use crate::calls::test_offers::{group_offer, member};
+        let (mut worker, events, _, _) = super::super::receipt_tests::worker();
+        worker.calls_enabled = false;
+        let incoming = group_offer(vec![member("200000000000001", true)]);
+
+        worker.call_signaling(&incoming).await;
+
+        assert!(worker.call.is_none());
+        assert!(worker.phone_only_calls.is_empty());
+        let events: Vec<Event> = events.try_iter().collect();
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, Event::Call(_) | Event::PhoneOnlyCall(_))),
+            "nothing rings the window"
+        );
+    }
+
+    /// The same offer rings once calls are on.
+    #[tokio::test]
+    async fn offer_rings_when_calls_are_enabled() {
+        use crate::calls::test_offers::{group_offer, member};
+        let (mut worker, events, _, _) = super::super::receipt_tests::worker();
+        worker.calls_enabled = true;
+        let incoming = group_offer(vec![member("200000000000001", true)]);
+
+        worker.call_signaling(&incoming).await;
+
+        assert!(worker.call.is_some());
+        assert!(
+            events
+                .try_iter()
+                .any(|event| matches!(event, Event::Call(_)))
+        );
+    }
+
+    /// With calls off, nothing is placed from the window either, and nothing
+    /// is shown for a call that was never placed.
+    #[tokio::test]
+    async fn start_call_is_refused_when_calls_are_disabled() {
+        let (mut worker, events, _, _) = super::super::receipt_tests::worker();
+        worker.calls_enabled = false;
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+        worker
+            .start_call(
+                "15550001111@s.whatsapp.net".to_owned(),
+                false,
+                9,
+                cancel.clone(),
+            )
+            .await;
+        worker
+            .join_call_link("AbCdEf1234567890".to_owned(), true, 10, cancel)
+            .await;
+
+        assert!(worker.call.is_none());
+        let events: Vec<Event> = events.try_iter().collect();
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, Event::Call(_) | Event::Error(_))),
+            "nothing is shown for a call that was never placed"
+        );
     }
 
     /// A call joined through a link is filed under the id kept for such calls, which no chat

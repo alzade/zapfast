@@ -440,6 +440,8 @@ pub fn populate(app: &mut App) {
     app.backend.record_demo_commands();
     // Demo mode has no backend to handle downloads.
     app.account_mut().settings.auto_download = false;
+    // The demo shows the whole interface, the Calls page included.
+    app.account_mut().settings.calls_enabled = true;
     app.link = LinkStatus::Connected;
     app.blocklist.ids = Some(Default::default());
     app.me = Some(ME.to_owned());
@@ -30038,6 +30040,43 @@ mod rail_tests {
             repeat: false,
             modifiers: egui::Modifiers::NONE,
         }
+    }
+
+    /// The Privacy section offers the local Calls switch beside the others;
+    /// the account's own call privacy is a separate row further down. Found
+    /// through the settings search, since the page is longer than the window.
+    #[test]
+    fn the_settings_page_offers_the_calls_switch() {
+        let (mut app, ctx) = open("settings", false);
+        for (query, expected) in [
+            ("typing", "Show when you are typing"),
+            ("off hides call buttons", "Off hides call buttons"),
+        ] {
+            app.settings_search = query.to_owned();
+            let drawn = frame_at(&mut app, &ctx, egui::vec2(1180.0, 780.0), Vec::new());
+            assert!(
+                drawn.iter().any(|text| text.contains(expected)),
+                "{expected} is drawn for {query:?}: {drawn:?}"
+            );
+        }
+    }
+
+    /// With calls off the Calls plate leaves the rail, the Calls page closes
+    /// instead of being drawn, and the interface still lays out.
+    #[test]
+    fn calls_off_drops_the_calls_plate_and_closes_its_page() {
+        let (mut app, ctx) = open("calls", false);
+        assert!(
+            stop_rect(&ctx, Stop::Calls).is_some(),
+            "offered while calls are on"
+        );
+        app.account_mut().settings.calls_enabled = false;
+        frame(&mut app, &ctx, 1180.0, Vec::new());
+        assert!(
+            stop_rect(&ctx, Stop::Calls).is_none(),
+            "the Calls plate is gone"
+        );
+        assert_ne!(app.page, Page::Calls, "the Calls page closes");
     }
 
     /// The rail stands at the window's left edge beside the list, with Chats

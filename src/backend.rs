@@ -336,6 +336,11 @@ pub enum Command {
         on: bool,
         focused: Option<ChatId>,
     },
+    /// Whether calls are offered at all: incoming offers are refused and
+    /// nothing can be placed while off.
+    SetCallsEnabled {
+        on: bool,
+    },
     /// A page of the chat's photos and playable videos, answered by
     /// `Event::ChatMedia`. `None` asks for the newest page; `around` centres it
     /// on one message, so a viewer opened on a photo older than the newest

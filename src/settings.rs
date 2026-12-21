@@ -982,6 +982,9 @@ pub struct AccountSettings {
     /// The chip the Calls page last showed, as
     /// [`crate::model::CallFilter::key`] writes it; `None` shows every call.
     pub call_filter: Option<String>,
+    /// Whether this account offers calls at all: the Calls page and the call
+    /// buttons hide, and incoming calls are refused. Off by default.
+    pub calls_enabled: bool,
 }
 
 impl Default for AccountSettings {
@@ -998,6 +1001,7 @@ impl Default for AccountSettings {
             history_prefetch: false,
             list_filter: None,
             call_filter: None,
+            calls_enabled: false,
         }
     }
 }
@@ -1016,6 +1020,7 @@ impl AccountSettings {
             history_prefetch: false,
             list_filter: None,
             call_filter: None,
+            calls_enabled: false,
         }
     }
 
@@ -1670,6 +1675,21 @@ mod tests {
         assert_eq!(Settings::load(&settings_path), settings);
         assert_eq!(AccountSettings::load(&account_path), account);
         assert_eq!(AccountRoster::load(&roster_path).unwrap(), roster);
+    }
+
+    /// Calls are off until turned on, and a settings file from before the
+    /// switch still loads.
+    #[test]
+    fn calls_disabled_by_default_and_reads_old_files() {
+        let old: AccountSettings = serde_json::from_str(r#"{"notifications":false}"#).unwrap();
+        assert!(!old.calls_enabled);
+        let on = AccountSettings {
+            calls_enabled: true,
+            ..AccountSettings::default()
+        };
+        let round: AccountSettings =
+            serde_json::from_str(&serde_json::to_string(&on).unwrap()).unwrap();
+        assert!(round.calls_enabled);
     }
 
     #[test]

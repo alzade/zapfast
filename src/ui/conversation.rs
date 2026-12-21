@@ -469,8 +469,11 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                 // More and Search, and Back in a narrow window, and the call
                 // buttons in a person's or a group's chat, each on its own
                 // glass with room around it on a vibrant window.
-                let call_buttons = if callable(chat, app.me.as_deref())
-                    && (call_here || !app.blocklist.contains(&chat.id))
+                let call_buttons = if callable(
+                    chat,
+                    app.me.as_deref(),
+                    app.account().settings.calls_enabled,
+                ) && (call_here || !app.blocklist.contains(&chat.id))
                 {
                     if call_here { 1.0 } else { 2.0 }
                 } else {
@@ -705,7 +708,11 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                                         Action::OpenChatSearch
                                     });
                                 }
-                                if callable(chat, app.me.as_deref()) {
+                                if callable(
+                                    chat,
+                                    app.me.as_deref(),
+                                    app.account().settings.calls_enabled,
+                                ) {
                                     if super::menu::item(
                                         ui,
                                         Some(Icon::Phone),
@@ -2811,6 +2818,8 @@ struct View<'a> {
     auto_download: bool,
     connected: bool,
     account_receipts_off: bool,
+    /// Whether this account offers calls at all.
+    calls_enabled: bool,
     poll_voting: &'a HashSet<(ChatId, String)>,
     interactive_pending: &'a HashSet<(ChatId, String)>,
     /// Whether this chat is selecting whole messages.
@@ -3288,6 +3297,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
         auto_download: app.account().settings.auto_download,
         connected: app.link.is_connected(),
         account_receipts_off: app.account_receipts_off,
+        calls_enabled: app.account().settings.calls_enabled,
         poll_voting: &app.poll_voting,
         interactive_pending: &app.interactive_sending,
         selecting: app
@@ -5670,7 +5680,10 @@ pub fn edge_scroll(pointer: f32, top: f32, bottom: f32) -> f32 {
 /// group's starts a call in the group while group calls are on
 /// (`calls::GROUP_CALLS_ENABLED`). Never the chat with ourselves, a channel or
 /// a broadcast list.
-pub(crate) fn callable(chat: &crate::model::Chat, me: Option<&str>) -> bool {
+pub(crate) fn callable(chat: &crate::model::Chat, me: Option<&str>, calls_enabled: bool) -> bool {
+    if !calls_enabled {
+        return false;
+    }
     match chat.kind {
         crate::model::ChatKind::Direct => me != Some(chat.id.as_str()),
         crate::model::ChatKind::Group => crate::calls::group_calls_enabled(),
@@ -5688,6 +5701,9 @@ fn call_menu(
     group: bool,
     actions: &mut Vec<Action>,
 ) {
+    if !view.calls_enabled {
+        return;
+    }
     let palette = view.palette;
     let chat = &view.chat.id;
     let back = match view.chat.kind {
@@ -7931,6 +7947,7 @@ pub(crate) fn list_menu(
         voice_speed: app.voice_speed_in(Some(&chat.id)),
         video: &app.video,
         account_receipts_off: app.account_receipts_off,
+        calls_enabled: app.account().settings.calls_enabled,
         copy_rows: Some(app.copy_rows.as_ref()),
         download_progress: app.download_progress.get(&chat.id),
         selecting: false,
@@ -14689,6 +14706,7 @@ END:VCARD"
             voice_speed: app.settings.voice_speed,
             video: &app.video,
             account_receipts_off: false,
+            calls_enabled: true,
             copy_rows: Some(app.copy_rows.as_ref()),
             download_progress: None,
             selecting: false,

@@ -652,6 +652,14 @@ fn sections(app: &App) -> Vec<Section> {
         "",
         |settings| &mut settings.send_typing,
     );
+    privacy.account_toggle(
+        translated(locale, "Calls"),
+        translated(
+            locale,
+            "Off hides call buttons and the Calls page, and refuses incoming calls.",
+        ),
+        |settings| &mut settings.calls_enabled,
+    );
     app_lock_rows(app, &mut privacy);
     privacy.row(
         translated(locale, "Blocked contacts"),
