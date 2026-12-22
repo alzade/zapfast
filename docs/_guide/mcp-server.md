@@ -34,6 +34,9 @@ out. While the app lock is on, every call is refused.
 - `read_messages`: one chat's messages, newest page first. Reading marks
   nothing read and sends no receipts.
 - `search_messages`: messages in the archive matching a query.
+  A message that replies to another carries its quote as
+  `quoted: {"id", "summary", "labelled"?}`: the quoted text, or a content
+  label such as `Photo`, never the quoted sender or media.
 - `send_message`: sends a text message to one chat. An optional `reply_to`
   quotes a message, given as a message id from the same chat; the call fails
   when that message is not available.

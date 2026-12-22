@@ -38,6 +38,15 @@ pub fn message_json(message: &Message) -> Value {
     object.insert("sender_name".into(), json!(message.sender_name));
     object.insert("from_me".into(), json!(message.from_me));
     object.insert("timestamp".into(), json!(message.timestamp));
+    if let Some(quoted) = &message.quoted {
+        let mut quote = serde_json::Map::new();
+        quote.insert("id".into(), json!(quoted.id));
+        quote.insert("summary".into(), json!(quoted.summary));
+        if let Some(labelled) = quoted.labelled {
+            quote.insert("labelled".into(), json!(labelled));
+        }
+        object.insert("quoted".into(), Value::Object(quote));
+    }
     match &message.content {
         Content::Text { text, .. } => {
             object.insert("text".into(), json!(text));
@@ -118,5 +127,42 @@ mod tests {
             motion: None,
         }));
         assert_eq!(image["media"], "image");
+    }
+
+    #[test]
+    fn a_quote_carries_only_its_id_text_and_label() {
+        let mut quoted_message = message(Content::Text {
+            text: "Berapa harganya?".into(),
+            preview: None,
+        });
+        quoted_message.quoted = Some(crate::model::Quoted {
+            chat: None,
+            id: "q1".into(),
+            sender: "628123456789@s.whatsapp.net".into(),
+            sender_name: Some("Budi".into()),
+            summary: "Harga Pro Desktop?".into(),
+            labelled: Some(false),
+            mentions: Vec::new(),
+        });
+
+        let value = message_json(&quoted_message);
+
+        assert_eq!(value["quoted"]["id"], "q1");
+        assert_eq!(value["quoted"]["summary"], "Harga Pro Desktop?");
+        assert_eq!(value["quoted"]["labelled"], false);
+        assert!(value["quoted"].get("sender").is_none());
+        assert!(value["quoted"].get("sender_name").is_none());
+        assert!(value["quoted"].get("chat").is_none());
+        assert!(value["quoted"].get("mentions").is_none());
+    }
+
+    #[test]
+    fn a_message_without_a_quote_has_no_quoted_field() {
+        let value = message_json(&message(Content::Text {
+            text: "Halo".into(),
+            preview: None,
+        }));
+
+        assert!(value.get("quoted").is_none());
     }
 }
