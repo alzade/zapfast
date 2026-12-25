@@ -65,6 +65,9 @@ protocol. These notes are for coding agents and new contributors.
 - Never log message contents, phone numbers, keys, or QR payloads at a
   level that ships (see the definition of done); treat existing
   captures of them the same way.
+- Phone numbers: only Indonesian numbers (+62) may be answered. For a
+  number from any other country, do not answer and escalate instead.
+  Escalation is always sent.
 
 ## Architecture
 
@@ -807,6 +810,10 @@ gambar tidak rusak.
    memperbarui `tests/mcp.rs`, definisi tool, dan klien CS
    (`cs/mcp_client.py`, `cs/tools/verify_mcp.py`).
 5. Jangan mencatat isi pesan, nomor telepon, token, atau kunci di log.
+6. `read_messages`/`search_messages` menyertakan `quoted` (`id`, `summary`,
+   `labelled` opsional) untuk pesan yang mengutip pesan lain; CS memakainya
+   sebagai konteks prompt. Jangan tambahkan sender, sender_name, chat,
+   mentions, atau thumbnail.
 
 Alur CS: `set_typing(true)` -> tunggu sesuai panjang teks -> `send_message`
 dengan `reply_to` pada bubble pertama -> `set_typing(false)`. Bila ada gambar,
